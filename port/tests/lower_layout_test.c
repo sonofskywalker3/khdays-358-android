@@ -1016,6 +1016,56 @@ static void test_shop(void)
     khdays_lower_free(&l);
 }
 
+/* New Game's difficulty page: the header and the text box at their own size, the panel between enlarged
+ * about its middle, the backdrop in the rows left; through a fade still the page, laid out alike. */
+static void new_game(void)
+{
+    rect(0, 0, DS_W, 14, 0x000000u);
+    rect(0, 14, DS_W, 15, 0xe72c4du);    /* the header's line */
+    rect(0, 15, DS_W, 16, 0x000000u);
+    for (int y = 16; y < 136; ++y) {
+        rect(0, y, DS_W, y + 1, 0x101010u + 0x040404u * (uint32_t)((y - 16) % 4)); /* the backdrop's stripes */
+    }
+    rect(34, 40, 222, 112, 0x808080u);   /* the panel */
+    rect(0, 136, DS_W, 137, 0x484848u);  /* the divider, darker downward */
+    rect(0, 137, DS_W, 138, 0x343434u);
+    rect(0, 138, DS_W, 139, 0x282828u);
+    rect(0, 139, DS_W, 140, 0x181818u);
+    rect(0, 140, DS_W, DS_H, 0x000000u); /* the text box */
+    rect(8, 146, 120, 152, 0xb2b2b2u);   /* its first line */
+}
+
+static void test_new_game(void)
+{
+    KhdaysLowerLayout l = {0};
+    const float extra = (float)(OUT_H - DS_H * SCALE) / SCALE;
+    int x, y;
+    new_game();
+    CHECK(lay(&l) == KHDAYS_LOWER_NEW_GAME);
+    CHECK(shows(&l, 200.5f, 14.5f, &x, &y) && x == 200 && y == 14);                  /* the header at its size */
+    CHECK(shows(&l, 60.5f, 148.5f + extra, &x, &y) && x == 60 && y == 148);          /* the text box at its size */
+    CHECK(shows(&l, 128.5f, 76.5f + extra / 2.0f, &x, &y) && x == 128 && y == 76);  /* the panel's middle stays */
+    CHECK(shows(&l, 8.5f, 76.5f + extra / 2.0f, &x, &y) && x > 8 && x < 34);        /* enlarged: less beside it */
+    /* the backdrop in the rows left, its stripes in step: the row over the enlarged band's first is the
+     * stripes' last, the row under its last their first */
+    CHECK(shows(&l, 4.5f, 19.75f, &x, &y) && y == 16 && shows(&l, 4.5f, 19.25f, &x, &y) && y == 19);
+    CHECK(shows(&l, 4.5f, 163.25f, &x, &y) && y == 135 && shows(&l, 4.5f, 163.75f, &x, &y) && y == 16);
+    /* through its fades, a step at a time as the DS's brightness makes them: to black, and to white */
+    for (int step = 1; step <= 14; ++step) {
+        new_game();
+        dim(255 * (16 - step) / 16);
+        CHECK(lay(&l) == KHDAYS_LOWER_NEW_GAME);
+        new_game();
+        whiten(255 * step / 16);
+        CHECK(lay(&l) == KHDAYS_LOWER_NEW_GAME);
+    }
+    /* without the divider's rows (another page under the same header): not New Game */
+    new_game();
+    rect(0, 136, DS_W, 140, 0x1c1c1cu);
+    CHECK(lay(&l) != KHDAYS_LOWER_NEW_GAME);
+    khdays_lower_free(&l);
+}
+
 /* A mission's review: its ruled rows apart, the header and the description box at their own size. */
 static void test_review(void)
 {
@@ -1191,6 +1241,7 @@ int main(void)
     test_fades();
     test_wider_display();
     test_shop();
+    test_new_game();
     test_review();
     test_short_display();
     if (failures != 0) {

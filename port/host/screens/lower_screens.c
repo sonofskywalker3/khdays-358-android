@@ -180,6 +180,8 @@ static int tell_characters(const uint32_t *ds)
     return characters_line(ds) && !tab_icons(ds) && sum(at(ds, 128, 4)) < DARK_SUM && characters_title(ds);
 }
 
+#define ZOOM_BACKDROP_ON 2 /* a place's `split`: the rows left take the enlarged backdrop, going on (1: at its own size) */
+
 static int map_zoom(const KhdaysLowerPlace *p, float ox, float oy, float *sx, float *sy)
 {
     const float mid_out = ((float)p->top + (float)p->foot + p->extra) / 2.0f;
@@ -202,10 +204,48 @@ static int map_zoom(const KhdaysLowerPlace *p, float ox, float oy, float *sx, fl
     if (p->split == 0) {
         return 0; /* the save list: black around it */
     }
+    if (p->split == ZOOM_BACKDROP_ON) {
+        /* New Game: the enlarged backdrop goes on past its rows, its stripes in step with the rows beside them */
+        const int past = (int)floorf(*sy) - p->top;
+        *sy = (float)(p->top + (past % CHARS_STRIPES + CHARS_STRIPES) % CHARS_STRIPES) + 0.5f;
+        return 1;
+    }
     /* the characters: the striped backdrop above the grid, again */
     *sx = ox;
     *sy = (float)(p->top + (int)oy % CHARS_STRIPES);
     return 1;
+}
+
+/* --- New Game: the difficulty's panel on its backdrop, the header over it, the text box under it ------ */
+
+#define NEW_HEAD_LINE 14   /* the header's red line across; the row under it black */
+#define NEW_TOP 16         /* the striped backdrop and the panel on it from here ... */
+#define NEW_FOOT 136       /* ... to the divider over the text box (the help's lines, or Yes and No) */
+#define NEW_DIVIDER 4      /* the divider's rows: each one grey across, none lighter than the one above */
+#define NEW_ZOOM_MAX 1.2f  /* the panel no larger than the characters' grid */
+#define NEW_RED_MIN 8      /* the line's red, dimmed too */
+
+/* The header's red line over a black row, and the divider's rows of grey down to black. Through its fades too --
+ * in from black, out to white once a game starts: its black is then the grey `ground` of the row under the
+ * line, and the colours are compared by what they have over it (the card's few steps of a dark red keep less
+ * than twice its blue: red over green and half the blue is asked). */
+static int tell_new_game(const uint32_t *ds)
+{
+    const uint32_t line = at(ds, 0, NEW_HEAD_LINE), ground = at(ds, 0, NEW_HEAD_LINE + 1);
+    const int r = red(line) - red(ground), g = green(line) - green(ground), b = blue(line) - blue(ground);
+    if (!uniform_row(ds, NEW_HEAD_LINE) || !uniform_row(ds, NEW_HEAD_LINE + 1) || !grey(ground) || r < NEW_RED_MIN ||
+        g < 0 || b < 0 || 2 * r <= 2 * g + b || r <= b) {
+        return 0;
+    }
+    for (int i = 0; i < NEW_DIVIDER; ++i) {
+        const uint32_t c = at(ds, 0, NEW_FOOT + i);
+        if (!uniform_row(ds, NEW_FOOT + i) || !grey(c) || sum(c) <= sum(ground) ||
+            (i > 0 && sum(c) > sum(at(ds, 0, NEW_FOOT + i - 1)))) {
+            return 0;
+        }
+    }
+    return sum(at(ds, 0, NEW_FOOT + NEW_DIVIDER - 1)) < sum(at(ds, 0, NEW_FOOT)) &&
+           at(ds, 0, NEW_FOOT + NEW_DIVIDER) == ground && at(ds, W - 1, NEW_FOOT + NEW_DIVIDER) == ground;
 }
 
 /* --- The title: its picture and menu over the copyright line ------------------------------------------ */
@@ -662,6 +702,9 @@ int khdays_lower_screens_tell(const uint32_t *ds, int ds_rows)
     if (tell_shop(ds)) {
         return KHDAYS_LOWER_SHOP;
     }
+    if (tell_new_game(ds)) {
+        return KHDAYS_LOWER_NEW_GAME;
+    }
     return khdays_lower_pages_tell(ds); /* the lists drawn a page at a time, a fade (lower_pages.c) */
 }
 
@@ -743,6 +786,18 @@ int khdays_lower_screens_place(int screen, const uint32_t *ds, int ds_rows, floa
         return 1;
     }
     case KHDAYS_LOWER_TITLE: place->map = map_title; return 1;
+    case KHDAYS_LOWER_NEW_GAME: {
+        /* the header at the top and the text box at the bottom at their own size, the panel between enlarged
+         * both ways about its middle, the striped backdrop again in the rows that leaves */
+        const float room = ((float)(NEW_FOOT - NEW_TOP) + place->extra) / (float)(NEW_FOOT - NEW_TOP);
+        place->map = map_zoom;
+        place->split = ZOOM_BACKDROP_ON; /* the backdrop around the panel, in step with it */
+        place->top = NEW_TOP;
+        place->foot = NEW_FOOT;
+        place->cx = W / 2.0f;
+        place->zoom = NEW_ZOOM_MAX < room ? NEW_ZOOM_MAX : room; /* no more than the display has rows for */
+        return 1;
+    }
     case KHDAYS_LOWER_SHOP:
         place->map = map_shop;
         place->zoom = ((float)SHOP_FOOT + place->extra) / (float)SHOP_FOOT;
