@@ -948,88 +948,6 @@ static void test_title(void)
 }
 
 /* A day's missions: the slots spaced apart below the day's card. */
-/* The title once the artwork's rows without the sprites are there: the band at the bottom at its own size, the
- * artwork enlarged with its left side left out (its last column with anyone in it still shown), a bar at the
- * left edge at its own size -- its words as they are, its body over the artwork of its new place. */
-#define TITLE_ROWS 116 /* lower_title.c ROWS_COUNT, from row 64 */
-static uint8_t title_rows[TITLE_ROWS * SCALE][DS_W * SCALE][4];
-
-static void test_title_tall(void)
-{
-    KhdaysLowerLayout l = {0};
-    KhdaysLowerPicture tall = pic;
-    const float extra = (float)(OUT_H - DS_H * SCALE) / SCALE, zoom = (180.0f + extra) / 180.0f;
-    float bar_y;
-    int rows, x, y, faded, moved;
-    rect(0, 0, DS_W, 180, 0xffffffu);    /* the artwork: white ... */
-    rect(200, 40, 251, 170, 0x203040u);  /* ... someone at its right, to column 250 ... */
-    rect(126, 90, 140, 120, 0x202020u);  /* ... and something dark where the moved bar's end will lie */
-    rect(0, 180, DS_W, DS_H, 0x868686u); /* the copyright line's band */
-    memcpy(title_rows, picture[64 * SCALE], sizeof(title_rows)); /* the rows without the sprites */
-    for (int c = 0; c < 136; ++c) {
-        /* a bar over the white behind it, fading as the game's do (lower_title.c BODY_STEPS, LINE_STEPS): its
-         * body letting a fifth through, then 0.08 more from each of ten columns; the line under it nothing as
-         * far as column 84, then a fifteenth more from each of thirteen */
-        static const int body_steps[10] = {26, 59, 78, 85, 91, 97, 103, 109, 116, 130};
-        static const int line_steps[13] = {85, 90, 95, 99, 103, 106, 109, 113, 117, 120, 124, 127, 132};
-        int body_keep, line_keep = 256, steps = 0;
-        for (int i = 0; i < 10; ++i) {
-            steps += c >= body_steps[i];
-        }
-        body_keep = 205 - steps * 205 / 10;
-        for (int i = 0; i < 13; ++i) {
-            line_keep -= c >= line_steps[i] ? 17 : 0;
-        }
-        const uint32_t body = (uint32_t)(255 - (255 - 0x40) * body_keep / 256);
-        const uint32_t line = (uint32_t)(255 - (255 - 0x20) * line_keep / 256);
-        rect(c, 97, c + 1, 111, body << 16 | body << 8 | body);
-        rect(c, 111, c + 1, 112, line << 16 | line << 8 | line);
-    }
-    rect(20, 101, 100, 108, 0x101010u); /* its words, into the fading end */
-    faded = picture[104 * SCALE][120 * SCALE][0];
-    tall.overscan = &title_rows[0][0][0];
-    tall.overscan_rows = TITLE_ROWS * SCALE;
-    tall.overscan_pitch = DS_W * SCALE * 4;
-    tall.overscan_row0 = 64;
-    khdays_lower_sample(&tall, ds, &rows);
-    CHECK(khdays_lower_screen(ds, rows) == KHDAYS_LOWER_TITLE);
-    CHECK(khdays_lower_layout(&l, &tall, ds, rows, KHDAYS_LOWER_TITLE, OUT_W, OUT_H));
-    khdays_lower_draw(&l, &tall, &out[0][0][0], OUT_W * 4);
-    CHECK(l.screen == KHDAYS_LOWER_TITLE && l.want_rows == TITLE_ROWS && l.bars.count == 1);
-    CHECK(l.bars.bar[0].r0 == 97 && l.bars.bar[0].r1 == 112);
-    bar_y = l.bars.bar[0].out_y;
-    CHECK(fabsf(bar_y - (104.5f * zoom - 7.5f)) < 0.01f);                                 /* at the artwork's row of it */
-    CHECK(shows(&l, 100.5f, 185.5f + extra, &x, &y) && x == 100 && y == 185);            /* the band at its size */
-    CHECK(shows(&l, 255.5f, 100.5f * zoom, &x, &y) && x == 250 && y == 100);             /* nobody left out */
-    CHECK(shows(&l, 0.5f, 30.5f * zoom, &x, &y) && x >= 32 && x <= 33 && y == 30);       /* the left side is */
-    CHECK(shows(&l, 10.5f, bar_y + 2.5f, &x, &y) && x == 10 && y == 99);                 /* the bar at the left edge */
-    CHECK(shows(&l, 60.5f, bar_y + 5.5f, &x, &y) && x == 60 && y == 102);                /* ... its words too */
-    /* its end past its words (column 120: 21/256 of the bar's 0x40 left), over the dark 0x20 of its new place
-     * instead of the white: 21/256 of 0x40 and the rest 0x20, within the rounding */
-    moved = out[(int)((bar_y + 7.5f) * SCALE)][120 * SCALE + 1][0];
-    CHECK(faded > 230 && moved >= 0x20 && moved <= 0x20 + 8);
-    /* the row over the band (the rows without the sprites may end a pixel short): the picture's own, not black */
-    CHECK(shows(&l, 100.5f, 179.9f * zoom, &x, &y) && x == (int)(100.5f / zoom + 251.0f - 256.0f / zoom) && y == 179);
-    /* fading in from black, the picture and its rows without the sprites alike: the same bar */
-    for (int keep = 224; keep >= 64; keep -= 32) {
-        for (int r = 0; r < DS_H * SCALE; ++r) {
-            for (int c = 0; c < DS_W * SCALE; ++c) {
-                for (int k = 0; k < 3; ++k) {
-                    picture[r][c][k] = (uint8_t)(picture[r][c][k] * keep / (keep + 32));
-                    if (r < TITLE_ROWS * SCALE) {
-                        title_rows[r][c][k] = (uint8_t)(title_rows[r][c][k] * keep / (keep + 32));
-                    }
-                }
-            }
-        }
-        khdays_lower_sample(&tall, ds, &rows);
-        CHECK(khdays_lower_screen(ds, rows) == KHDAYS_LOWER_TITLE);
-        CHECK(khdays_lower_layout(&l, &tall, ds, rows, KHDAYS_LOWER_TITLE, OUT_W, OUT_H));
-        CHECK(l.bars.count == 1 && l.bars.bar[0].r0 == 97 && l.bars.bar[0].r1 == 112);
-    }
-    khdays_lower_free(&l);
-}
-
 static void test_day(void)
 {
     KhdaysLowerLayout l = {0};
@@ -1372,7 +1290,6 @@ int main(void)
     test_panels_held();
     test_plain();
     test_title();
-    test_title_tall();
     test_day();
     test_backdrop();
     test_fades();

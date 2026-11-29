@@ -4,8 +4,6 @@
 #ifndef KHDAYS_LOWER_SCREENS_H
 #define KHDAYS_LOWER_SCREENS_H
 
-#include "lower_layout.h"
-
 #include <stdint.h>
 
 #define KHDAYS_LOWER_ROWS_MAX 320 /* the taller picture's rows, in DS dots, at most */
@@ -42,7 +40,6 @@ struct KhdaysLowerPlace {
      * drawn so (lower_layout.c), the map itself and the touches it takes back left as the rows are spread */
     uint8_t copy_slot[3][KHDAYS_LOWER_COPY_H];
     int16_t copy_from[3][KHDAYS_LOWER_COPY_ROWS][KHDAYS_LOWER_COPY_W];
-    KhdaysLowerBars bars; /* the title's (lower_title.c) */
 };
 
 /* The map of the screens whose rows are spread (lower_pages.c), and whether a point of it is a repeated row's copy. */
@@ -54,14 +51,6 @@ int khdays_lower_row_copy(const KhdaysLowerPlace *p, float ox, float oy);
 void khdays_lower_list_track_touch(int ds_x, float at, int *ds_y);
 
 int khdays_lower_screens_tell(const uint32_t *ds, int ds_rows);
-
-/* The title (lower_title.c): whether the DS's pixels show it; its place, with its bars measured when `ds` holds
- * the rows asked again without the sprites; and the bars' fading ends drawn over the display's pixels `out`
- * (width x height, as lower_layout.h khdays_lower_draw wrote them through the place's map). */
-int khdays_lower_title_tell(const uint32_t *ds);
-int khdays_lower_title_place(const uint32_t *ds, int ds_rows, KhdaysLowerPlace *place, int *key);
-void khdays_lower_title_blend(const KhdaysLowerBars *bars, const KhdaysLowerPicture *picture, int width, int height,
-                              uint8_t *out, int pitch);
 
 /* Fills `place` for `screen` on a picture out_h DS dots high, and `key` with what it measured; 0 when
  * the screen cannot be laid out (it then keeps the DS's shape). */

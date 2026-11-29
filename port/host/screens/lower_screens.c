@@ -290,6 +290,35 @@ static int tell_new_game(const uint32_t *ds)
            at(ds, 0, NEW_FOOT + NEW_DIVIDER) == ground && at(ds, W - 1, NEW_FOOT + NEW_DIVIDER) == ground;
 }
 
+/* --- The title: its picture and menu over the copyright line ------------------------------------------ */
+
+#define TITLE_FOOT 180  /* the copyright line's grey band from here to the bottom */
+#define TITLE_TEXT 186  /* a row of the band beside its text */
+#define TITLE_PLAIN_X 2 /* a column of the band plain in every row */
+
+/* The DS's screen at the top, the band longer under it: its own grey (at its left end) below. */
+static int map_title(const KhdaysLowerPlace *p, float ox, float oy, float *sx, float *sy)
+{
+    (void)p;
+    if (oy < (float)H) {
+        *sx = ox;
+        *sy = oy;
+    } else {
+        *sx = (float)TITLE_PLAIN_X + 0.5f;
+        *sy = (float)TITLE_TEXT + 0.5f;
+    }
+    return 1;
+}
+
+/* The band one grey at its corners and middle, the same grey while the title fades in or out too. */
+static int tell_title(const uint32_t *ds)
+{
+    const uint32_t band = at(ds, 0, TITLE_FOOT);
+    return grey(band) && sum(band) > 0 && at(ds, 0, H - 1) == band && at(ds, W / 2, TITLE_FOOT) == band &&
+           at(ds, W / 2, TITLE_FOOT + 1) == band && at(ds, 2, TITLE_TEXT) == band &&
+           sum(at(ds, 0, TITLE_FOOT - 2)) > sum(band); /* the picture's white above it */
+}
+
 /* --- The Moogle's shop: the wall, the menu or a list over it, the help box under them ----------------- */
 
 #define SHOP_FOOT 160     /* the help box's border across, from here to the bottom */
@@ -712,7 +741,7 @@ int khdays_lower_screens_tell(const uint32_t *ds, int ds_rows)
     if (tell_status(ds)) {
         return KHDAYS_LOWER_STATUS;
     }
-    if (khdays_lower_title_tell(ds)) {
+    if (tell_title(ds)) {
         return KHDAYS_LOWER_TITLE;
     }
     if (tell_shop(ds)) {
@@ -801,7 +830,7 @@ int khdays_lower_screens_place(int screen, const uint32_t *ds, int ds_rows, floa
         *key = place->foot * 1000 + (int)(place->zoom * 100.0f);
         return 1;
     }
-    case KHDAYS_LOWER_TITLE: return khdays_lower_title_place(ds, ds_rows, place, key);
+    case KHDAYS_LOWER_TITLE: place->map = map_title; return 1;
     case KHDAYS_LOWER_GROUPS: {
         /* the help and its line at the bottom at their own size; all above them enlarged both ways about the
          * middle by the rows the display adds (the characters' most at most), the backdrop going on if any are left */

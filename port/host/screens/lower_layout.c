@@ -120,11 +120,6 @@ int khdays_lower_layout(KhdaysLowerLayout *layout, const KhdaysLowerPicture *pic
         layout->want_off = held_off;
     }
     take_copies(layout, &place, screen != KHDAYS_LOWER_NONE);
-    /* the title's bars as this frame has them (their words change with the menu: the map does not) */
-    layout->bars.count = 0;
-    if (screen == KHDAYS_LOWER_TITLE && place.row_count > 0) {
-        layout->bars = place.bars;
-    }
     if (layout->map != NULL && layout->screen == screen && layout->key == key && layout->width == width &&
         layout->height == height && layout->src_w == picture->width && layout->src_h == picture->height &&
         layout->rows_got == over_rows) {
@@ -229,9 +224,6 @@ void khdays_lower_draw(const KhdaysLowerLayout *layout, const KhdaysLowerPicture
             dst[x] = ((const uint32_t *)row_of(picture, v >> COL_BITS))[v & COL_MASK];
         }
     }
-    if (layout->bars.count > 0) {
-        khdays_lower_title_blend(&layout->bars, picture, layout->width, layout->height, out, pitch);
-    }
 }
 
 int khdays_lower_touch(const KhdaysLowerLayout *layout, int x, int y, int *ds_x, int *ds_y)
@@ -249,12 +241,6 @@ int khdays_lower_touch(const KhdaysLowerLayout *layout, int x, int y, int *ds_x,
         /* an extra row: past the DS's 192, as the game's list hook takes it (below the frame on the DS) */
         const int row = layout->want_row0 + ((v >> COL_BITS) - layout->src_h) * KHDAYS_LOWER_DS_H / layout->src_h;
         *ds_x = (2 * (v & COL_MASK) + 1) * KHDAYS_LOWER_DS_W / (2 * layout->src_w);
-        if (layout->screen == KHDAYS_LOWER_TITLE) {
-            /* the title's artwork without its sprites: the DS's own row, under the pixel's middle */
-            *ds_y = layout->want_row0 +
-                    (2 * ((v >> COL_BITS) - layout->src_h) + 1) * KHDAYS_LOWER_DS_H / (2 * layout->src_h);
-            return *ds_y < KHDAYS_LOWER_DS_H;
-        }
         *ds_y = row > KHDAYS_LOWER_DS_H ? row : KHDAYS_LOWER_DS_H;
         return 1;
     }
