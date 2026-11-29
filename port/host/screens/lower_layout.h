@@ -11,7 +11,7 @@
 
 #define KHDAYS_LOWER_DS_W 256
 #define KHDAYS_LOWER_DS_H 192
-#define KHDAYS_LOWER_OVERSCAN 32 /* the extra rows sampled, after the screen's 192 */
+#define KHDAYS_LOWER_OVERSCAN 128 /* the extra rows sampled, after the screen's 192 (gfx_render.h KHDAYS_ROWS_MAX) */
 #define KHDAYS_LOWER_ROWS 1000   /* a place's row from here on: the extra rows' (lower_screens.h), DS row - this */
 
 /* The screens laid out (KHDAYS_LOWER_NONE: the DS's shape, centred, black bars). */
@@ -48,6 +48,23 @@ typedef struct KhdaysLowerPicture {
     int overscan_rows, overscan_pitch, overscan_row0;
 } KhdaysLowerPicture;
 
+/* The title's menu bars on a taller display (lower_title.c): each bar's rows on the DS, where its words end,
+ * its first row's place in the taller picture (DS dots) and what each of its pixels is; the artwork's
+ * enlargement and its first column shown; the first of the rows asked again without the sprites. */
+#define KHDAYS_LOWER_BARS 4
+#define KHDAYS_LOWER_BAR_ROWS 24
+#define KHDAYS_LOWER_BAR_W 136
+typedef struct KhdaysLowerBar {
+    int r0, r1, words;
+    float out_y;
+    uint8_t kind[KHDAYS_LOWER_BAR_ROWS][KHDAYS_LOWER_BAR_W];
+} KhdaysLowerBar;
+typedef struct KhdaysLowerBars {
+    int count, row0;
+    float zoom, left;
+    KhdaysLowerBar bar[KHDAYS_LOWER_BARS];
+} KhdaysLowerBars;
+
 /* A layout made for a picture and a display: for each display pixel the picture's pixel it shows (an
  * index into the picture's rows then the overscan's, -1 black). A display wider than 4:3 shows the
  * DS's shape at its height, black beside it. Made again only when the screen or
@@ -76,6 +93,7 @@ typedef struct KhdaysLowerLayout {
     int copies, copy_split, copy_split2;
     uint8_t copy_slot[3][KHDAYS_LOWER_COPY_H];
     int16_t copy_from[3][KHDAYS_LOWER_COPY_ROWS][KHDAYS_LOWER_COPY_W];
+    KhdaysLowerBars bars; /* the title's bars this frame, their fading ends blended over the map's copy (count 0: none) */
 } KhdaysLowerLayout;
 
 /* While a touch holds the layout (khdays_lower_hold): this frame's copies of its screen's repeated rows taken
