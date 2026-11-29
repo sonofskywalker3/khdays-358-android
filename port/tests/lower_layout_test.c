@@ -1081,6 +1081,29 @@ static void test_review(void)
     CHECK(lay(&l) == KHDAYS_LOWER_REVIEW);
     CHECK(shown(&l, 100.5f, 56) >= 5 && shown(&l, 100.5f, 136) >= 5); /* the rows under the rules repeated */
     CHECK(shown(&l, 100.5f, 10) == 1 && shown(&l, 100.5f, 175) == 1); /* header and box at their size */
+    {
+        /* under "Close the mission review?": the page laid out alike, the box whole and lower by half the rows
+         * added, the rows it hides on the DS shown as the rule or the plain row over it */
+        const float shift = (float)((OUT_H - DS_H * SCALE) / SCALE / 2);
+        const int key = l.key;
+        int x, y, beside;
+        rect(0, 56, 16, 136, 0x212121u);    /* the page left of the box (the track right of it stays) */
+        rect(16, 56, 240, 134, 0x3c3c3cu);  /* the box */
+        rect(19, 134, 237, 136, 0x000000u); /* its shadow */
+        rect(60, 62, 120, 68, 0xffffffu);   /* its question */
+        CHECK(lay(&l) == KHDAYS_LOWER_REVIEW_ASK);
+        CHECK(l.key == key);                                                     /* the track as the review's */
+        CHECK(shows(&l, 100.5f, 10.5f, &x, &y) && x == 100 && y == 10);          /* the header as before */
+        CHECK(shows(&l, 100.5f, 64.5f + shift, &x, &y) && x == 100 && y == 64);  /* the question, moved */
+        CHECK(shows(&l, 100.5f, 134.5f + shift, &x, &y) && x == 100 && y == 134); /* the box's shadow */
+        CHECK(shows(&l, 100.5f, 135.5f + shift, &x, &y) && x == 100 && y == 135);
+        CHECK(shows(&l, 100.5f, 57.5f, &x, &y) && x == 100 && y == 54);          /* over the moved box: a plain row */
+        CHECK(shows(&l, 100.5f, 155.5f, &x, &y) && x == 100 && y == 54);         /* under it too */
+        CHECK(shows(&l, 100.5f, 161.5f, &x, &y) && x == 100 && y == 55);         /* and the rule the box hides */
+        CHECK(shows(&l, 8.5f, 100.5f, &x, &y) && x == 8 && y == 88);             /* beside the box: the page's rows */
+        CHECK(shows(&l, 242.5f, 100.5f, &x, &beside) && x == 242);               /* the track beside it ... */
+        CHECK(shows(&l, 238.5f, 155.5f, &x, &y) && x == 238 && y == l.key);      /* ... and its hidden columns */
+    }
     khdays_lower_free(&l);
 }
 

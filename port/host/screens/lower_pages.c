@@ -328,6 +328,8 @@ static int tell_day(const uint32_t *ds)
 #define REVIEW_GAP0 56 /* the rows under the rules, repeated */
 #define REVIEW_GAPS 6
 #define REVIEW_TRACK 236 /* the scroll track from here */
+#define REVIEW_TRACK_SEEN 240 /* its columns the question's box leaves (below): its plain row is looked for there,
+                               * with the box and without, so the track stays as it is when the box opens */
 #define REVIEW_TRACK0 48
 #define REVIEW_TRACK1 147
 #define REVIEW_MARGIN 8
@@ -342,6 +344,70 @@ static int tell_review(const uint32_t *ds)
            grey(dark) && sum(line) > sum(dark) && grey(rule) && sum(rule) > sum(dark) &&
            at(ds, REVIEW_RULE_X1, REVIEW_RULE) == rule && at(ds, REVIEW_RULE_X0, REVIEW_RULE + ENTRY_ROWS) == rule &&
            at(ds, REVIEW_RULE_X0, REVIEW_RULE + 1) == at(ds, REVIEW_RULE_X0, REVIEW_RULE + 2);
+}
+
+/* --- The review under its question ("Close the mission review?") ------------------------------------------
+ * The game dims the page and draws a box over its lists. The page stays laid out as the review is, so nothing
+ * moves as the box opens; the box is shown whole at its own size, lower by half the rows the display adds. The
+ * lists' rows the box hides on the DS, where the taller page shows them beside the moved box, are drawn as the
+ * row over the box's is: a rule's row as the rule above it, any other as the plain row over that (the lists'
+ * divider goes on through both), the track's columns as its plain row. The repeated rows' copies are not
+ * cleaned as the review's are (khdays_lower_plain_copies): the rows that repeat are the box's but the last. */
+
+#define ASK_X0 16 /* the box and its shadow: these columns ... */
+#define ASK_X1 240
+#define ASK_Y0 56 /* ... and rows, its corners rounded by ASK_CORNER */
+#define ASK_Y1 136
+#define ASK_CORNER 3
+#define ASK_IN_Y 60      /* a row of the box's plain inside, over its text */
+#define ASK_IN_X0 20     /* the inside's columns */
+#define ASK_IN_X1 236
+#define ASK_SHADOW_Y 135 /* the shadow under it: darker than the page */
+
+/* Whether DS pixel (x, y) is the box's (its rounded corners are the page's). */
+static int ask_box(float x, float y)
+{
+    const float from_top = y - (float)ASK_Y0, from_bottom = (float)ASK_Y1 - y;
+    float cut = (float)ASK_CORNER - (from_top < from_bottom ? from_top : from_bottom);
+    cut = cut < 0.0f ? 0.0f : cut;
+    return y >= (float)ASK_Y0 && y < (float)ASK_Y1 && x >= (float)ASK_X0 + cut && x < (float)ASK_X1 - cut;
+}
+
+/* The review's description box and its first rule, as tell_review asks them; the next rule hidden by a box
+ * whose inside is one colour across, lighter than the page, its shadow darker. */
+static int tell_review_ask(const uint32_t *ds)
+{
+    const uint32_t line = at(ds, REVIEW_MARGIN, REVIEW_BOX_TOP), dark = at(ds, 0, REVIEW_ABOVE_BOX),
+                   rule = at(ds, REVIEW_RULE_X0, REVIEW_RULE), inside = at(ds, ASK_IN_X0, ASK_IN_Y);
+    return uniform_span(ds, REVIEW_BOX_TOP, REVIEW_MARGIN, W - REVIEW_MARGIN) &&
+           uniform_span(ds, REVIEW_BOX_BOTTOM, REVIEW_MARGIN, W - REVIEW_MARGIN) &&
+           at(ds, REVIEW_MARGIN, REVIEW_BOX_BOTTOM) == line && grey(line) && uniform_row(ds, REVIEW_ABOVE_BOX) &&
+           grey(dark) && sum(line) > sum(dark) && grey(rule) && sum(rule) > sum(dark) &&
+           at(ds, REVIEW_RULE_X1, REVIEW_RULE) == rule && uniform_span(ds, ASK_IN_Y, ASK_IN_X0, ASK_IN_X1) &&
+           grey(inside) && sum(inside) > sum(dark) && at(ds, REVIEW_RULE_X0, REVIEW_RULE + ENTRY_ROWS) == inside &&
+           uniform_span(ds, ASK_SHADOW_Y, ASK_IN_X0, ASK_IN_X1) && sum(at(ds, ASK_IN_X0, ASK_SHADOW_Y)) < sum(dark) &&
+           at(ds, ASK_X0 - 1, ASK_IN_Y) == dark;
+}
+
+static int map_review_ask(const KhdaysLowerPlace *p, float ox, float oy, float *sx, float *sy)
+{
+    const float moved = oy - (float)p->top; /* (top: the rows the box is lower by) */
+    if (ask_box(ox, moved)) {
+        *sx = ox;
+        *sy = moved;
+        return 1;
+    }
+    khdays_lower_map_rows(p, ox, oy, sx, sy);
+    if (ask_box(*sx, *sy)) {
+        /* hidden on the DS: the lists' as the rule over the box or the plain row over that, the track's as its
+         * plain row */
+        const int row = (int)*sy;
+        const int from = *sx >= (float)REVIEW_TRACK                  ? p->foot
+                         : (row - REVIEW_RULE) % ENTRY_ROWS == 0 ? REVIEW_RULE
+                                                                 : REVIEW_RULE - 1;
+        *sy = (float)from + 0.5f; /* (its middle: an edge of it, in the picture's finer rows, may be the next row's) */
+    }
+    return 1;
 }
 
 /* --- A picture on a plain backdrop: its top and bottom rows one colour (a logo on white) ----------------- */
@@ -424,6 +490,9 @@ int khdays_lower_pages_tell(const uint32_t *ds)
     if (tell_review(ds)) {
         return KHDAYS_LOWER_REVIEW;
     }
+    if (tell_review_ask(ds)) {
+        return KHDAYS_LOWER_REVIEW_ASK;
+    }
     if (tell_plain(ds)) {
         return KHDAYS_LOWER_PLAIN;
     }
@@ -486,7 +555,24 @@ static int place_page(int screen, const uint32_t *ds, int rows, KhdaysLowerPlace
             gaps[i][0] = REVIEW_GAP0 + i * ENTRY_ROWS;
             gaps[i][1] = 1;
         }
-        track[0][0] = khdays_lower_plain_row(ds, REVIEW_TRACK0, REVIEW_TRACK1, REVIEW_TRACK, W);
+        track[0][0] = khdays_lower_plain_row(ds, REVIEW_TRACK0, REVIEW_TRACK1, REVIEW_TRACK_SEEN, W);
+        khdays_lower_spread(place->rows[0], rows, (const int(*)[2])gaps, REVIEW_GAPS);
+        khdays_lower_spread(place->rows[1], rows, (const int(*)[2])track, 1);
+        *key = track[0][0];
+        return 1;
+    }
+    case KHDAYS_LOWER_REVIEW_ASK: {
+        /* the review's rows (above), its track's plain row looked for beside the box */
+        int gaps[REVIEW_GAPS][2], track[1][2] = {{0, 1}};
+        place->map = map_review_ask;
+        place->split = REVIEW_TRACK;
+        place->top = (int)(place->extra / 2.0f);
+        for (int i = 0; i < REVIEW_GAPS; ++i) {
+            gaps[i][0] = REVIEW_GAP0 + i * ENTRY_ROWS;
+            gaps[i][1] = 1;
+        }
+        track[0][0] = khdays_lower_plain_row(ds, REVIEW_TRACK0, REVIEW_TRACK1, REVIEW_TRACK_SEEN, W);
+        place->foot = track[0][0]; /* (foot: the track's plain row, for its columns the box hides) */
         khdays_lower_spread(place->rows[0], rows, (const int(*)[2])gaps, REVIEW_GAPS);
         khdays_lower_spread(place->rows[1], rows, (const int(*)[2])track, 1);
         *key = track[0][0];
