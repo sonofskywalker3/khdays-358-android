@@ -180,6 +180,48 @@ static int tell_characters(const uint32_t *ds)
     return characters_line(ds) && !tab_icons(ds) && sum(at(ds, 128, 4)) < DARK_SUM && characters_title(ds);
 }
 
+/* --- Multiplayer's groups: the list and Create a Group on the striped backdrop, over the help's line ---- */
+
+#define GROUPS_STRIPE_X 128 /* a column of the backdrop over the list's box ... */
+#define GROUPS_STRIPE_ROWS 12 /* ... its stripes looked at down these rows from the top */
+#define GROUPS_BOX_LEFT 42    /* the list's box: its light left edge, its inside from GROUPS_BOX_IN ... */
+#define GROUPS_BOX_IN 46
+#define GROUPS_BOX_RIGHT 210  /* ... to here, then its shadow ... */
+#define GROUPS_BOX_SHADOW 214
+#define GROUPS_BOX_BOTTOM 128 /* ... and under its last row */
+#define GROUPS_BOX_UNDER 133
+#define GROUPS_BOX_Y0 100     /* rows of its sides clear of the list's entries */
+#define GROUPS_BOX_Y1 124
+
+/* The characters' line over the help and their dark top, without their title: the striped backdrop from the
+ * first row on instead (two shades, CHARS_STRIPES a period) and the list's box on it, in a fade too (but its
+ * last steps before black, where the stripes' two shades are one). */
+static int tell_groups(const uint32_t *ds)
+{
+    if (!characters_line(ds) || tab_icons(ds) || sum(at(ds, 128, 4)) >= DARK_SUM || characters_title(ds)) {
+        return 0;
+    }
+    for (int y = 0; y < GROUPS_STRIPE_ROWS; ++y) {
+        const uint32_t c = at(ds, GROUPS_STRIPE_X, y);
+        if (!grey(c) || !uniform_span(ds, y, GROUPS_STRIPE_X - 8, GROUPS_STRIPE_X + 8) ||
+            c != at(ds, GROUPS_STRIPE_X, y + CHARS_STRIPES)) {
+            return 0;
+        }
+    }
+    if (at(ds, GROUPS_STRIPE_X, 0) == at(ds, GROUPS_STRIPE_X, CHARS_STRIPES / 2)) {
+        return 0;
+    }
+    /* the list's box: its left edge lighter than its inside, its shadow darker, beside it and under it */
+    for (int y = GROUPS_BOX_Y0; y <= GROUPS_BOX_Y1; y += GROUPS_BOX_Y1 - GROUPS_BOX_Y0) {
+        const uint32_t inside = at(ds, GROUPS_BOX_IN, y);
+        if (!grey(inside) || at(ds, GROUPS_BOX_RIGHT, y) != inside || sum(at(ds, GROUPS_BOX_LEFT, y)) <= sum(inside) ||
+            sum(at(ds, GROUPS_BOX_SHADOW, y)) >= sum(inside)) {
+            return 0;
+        }
+    }
+    return sum(at(ds, GROUPS_STRIPE_X, GROUPS_BOX_UNDER)) < sum(at(ds, GROUPS_STRIPE_X, GROUPS_BOX_BOTTOM));
+}
+
 #define ZOOM_BACKDROP_ON 2 /* a place's `split`: the rows left take the enlarged backdrop, going on (1: at its own size) */
 
 static int map_zoom(const KhdaysLowerPlace *p, float ox, float oy, float *sx, float *sy)
@@ -693,6 +735,9 @@ int khdays_lower_screens_tell(const uint32_t *ds, int ds_rows)
     if (tell_characters(ds)) {
         return KHDAYS_LOWER_CHARACTERS;
     }
+    if (tell_groups(ds)) {
+        return KHDAYS_LOWER_GROUPS;
+    }
     if (tell_status(ds)) {
         return KHDAYS_LOWER_STATUS;
     }
@@ -786,6 +831,18 @@ int khdays_lower_screens_place(int screen, const uint32_t *ds, int ds_rows, floa
         return 1;
     }
     case KHDAYS_LOWER_TITLE: place->map = map_title; return 1;
+    case KHDAYS_LOWER_GROUPS: {
+        /* the help and its line at the bottom at their own size; all above them enlarged both ways about the
+         * middle by the rows the display adds (the characters' most at most), the backdrop going on if any are left */
+        const float room = ((float)CHARS_LINE + place->extra) / (float)CHARS_LINE;
+        place->map = map_zoom;
+        place->split = ZOOM_BACKDROP_ON;
+        place->top = 0;
+        place->foot = CHARS_LINE;
+        place->cx = W / 2.0f;
+        place->zoom = CHARS_ZOOM_MAX < room ? CHARS_ZOOM_MAX : room;
+        return 1;
+    }
     case KHDAYS_LOWER_NEW_GAME: {
         /* the header at the top and the text box at the bottom at their own size, the panel between enlarged
          * both ways about its middle, the striped backdrop again in the rows that leaves */

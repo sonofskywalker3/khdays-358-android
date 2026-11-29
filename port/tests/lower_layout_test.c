@@ -319,6 +319,36 @@ static void test_characters(void)
     khdays_lower_free(&l);
 }
 
+/* Multiplayer's groups: the help and its line at their own size at the bottom, all above enlarged about the
+ * middle; dimmed, still the page. */
+static void test_groups(void)
+{
+    KhdaysLowerLayout l = {0};
+    const float extra = (float)(OUT_H - DS_H * SCALE) / SCALE;
+    int x, y;
+    for (int r = 0; r < 176; ++r) {
+        rect(0, r, DS_W, r + 1, r % 4 < 2 ? 0x242424u : 0x2c2c2cu); /* the backdrop's stripes */
+    }
+    rect(42, 20, 213, 133, 0x505050u);  /* the list's box: its inside ... */
+    rect(42, 20, 43, 131, 0xa0a0a0u);   /* ... its light left edge ... */
+    rect(213, 22, 215, 133, 0x000000u); /* ... and its shadow, beside it and under it */
+    rect(44, 133, 215, 134, 0x000000u);
+    rect(0, 176, DS_W, 177, 0xffffffu); /* the line over the help */
+    rect(0, 177, DS_W, DS_H, 0x000000u);
+    rect(8, 181, 60, 188, 0xd0d0d0u); /* OK, Back */
+    CHECK(lay(&l) == KHDAYS_LOWER_GROUPS);
+    CHECK(shows(&l, 30.5f, 184.5f + extra, &x, &y) && x == 30 && y == 184);        /* the help at its size */
+    CHECK(shows(&l, 128.5f, 0.5f, &x, &y) && x == 128 && y == 0);                  /* the top row at the top */
+    CHECK(shows(&l, 128.5f, 175.5f + extra, &x, &y) && x == 128 && y == 175);      /* the last row over the line */
+    CHECK(shows(&l, 30.5f, 100.5f, &x, &y) && x == 45 && y == 85);                 /* enlarged about the middle */
+    dim(100);
+    CHECK(lay(&l) == KHDAYS_LOWER_GROUPS);
+    /* the same backdrop and line without the list's box (another page): not the groups */
+    rect(30, 14, 226, 140, 0x242424u);
+    CHECK(lay(&l) != KHDAYS_LOWER_GROUPS);
+    khdays_lower_free(&l);
+}
+
 static void test_status(void)
 {
     KhdaysLowerLayout l = {0};
@@ -1247,6 +1277,7 @@ int main(void)
     test_load();
     test_load_short();
     test_characters();
+    test_groups();
     test_status();
     test_summary();
     test_missions();

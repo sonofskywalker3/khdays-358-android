@@ -34,6 +34,7 @@ enum {
     KHDAYS_LOWER_REVIEW,     /* a mission's review: Rewards and Items Collected */
     KHDAYS_LOWER_NEW_GAME,   /* New Game: the difficulty's panel, chosen or asked again */
     KHDAYS_LOWER_REVIEW_ASK, /* a mission's review under its "Close the mission review?" box */
+    KHDAYS_LOWER_GROUPS,     /* multiplayer's groups to join, and Create a Group */
     KHDAYS_LOWER_LAYOUTS
 };
 
