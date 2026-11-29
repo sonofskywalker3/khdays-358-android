@@ -48,16 +48,16 @@ typedef struct KhdaysLowerPicture {
     int overscan_rows, overscan_pitch, overscan_row0;
 } KhdaysLowerPicture;
 
-/* The title's menu bars on a taller display (lower_title.c): each bar's rows on the DS, where its words end,
+/* The title's menu bars on a taller display (lower_title.c): each bar's rows on the DS,
  * its first row's place in the taller picture (DS dots) and what each of its pixels is; the artwork's
  * enlargement and its first column shown; the first of the rows asked again without the sprites. */
 #define KHDAYS_LOWER_BARS 4
 #define KHDAYS_LOWER_BAR_ROWS 24
 #define KHDAYS_LOWER_BAR_W 136
 typedef struct KhdaysLowerBar {
-    int r0, r1, words;
+    int r0, r1;
     float out_y;
-    uint8_t kind[KHDAYS_LOWER_BAR_ROWS][KHDAYS_LOWER_BAR_W];
+    uint8_t keep[KHDAYS_LOWER_BAR_ROWS][KHDAYS_LOWER_BAR_W];
 } KhdaysLowerBar;
 typedef struct KhdaysLowerBars {
     int count, row0;
