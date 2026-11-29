@@ -31,8 +31,9 @@
 #define BAR_ROWS_MIN 6     /* fewer rows than this are not a bar */
 /* (these three as the others: the picture not faded) */
 #define MODEL_OFF 12       /* a pixel is the bar alone within this of what that would be (the colours are 5 bits) ... */
-#define MODEL_PAINTED 48   /* ... and this more where the artwork shows through whole: painted into the bar in the
-                            * bar's own few colours, it is not quite the artwork */
+#define MODEL_PAINTED 64   /* ... and as much more as the artwork under it differs from the artwork beside it, this
+                            * at most, where it shows through whole: painted into the bar in the bar's own few
+                            * colours, the artwork's detail is not quite the artwork's */
 #define MODEL_ROOM 24      /* a letter's share is told with this much between the bar alone and white, or black */
 #define SHADOW 24          /* a letter's shadow: this much of a pixel at least (of KEEP_ALL) */
 #define FADE_WHITE_Y 178   /* the artwork's white over the band, at its left end */
@@ -116,6 +117,13 @@ static int channel(uint32_t c, int k)
     return k == 0 ? red(c) : k == 1 ? green(c) : blue(c);
 }
 
+/* As white as the artwork's white, a step of the DS's colours at most from it (less as the picture is faded). */
+static int white(const Fade *f, uint32_t c)
+{
+    const int step = 8 * f->left / 256;
+    return red(c) >= red(f->white) - step && green(c) >= green(f->white) - step && blue(c) >= blue(f->white) - step;
+}
+
 /* The faded picture's black, channel k: as far under its white as the band's grey is, by what black is under
  * the artwork's white for the band's (FADE_FULL a third a channel). */
 static int black(const Fade *f, int k)
@@ -146,6 +154,22 @@ static int alone(const uint32_t *ds, const KhdaysLowerBar *b, int x, int y, int 
     return ((256 - t) * own + t * a) / 256;
 }
 
+/* How far the artwork at (x, y) is from the artwork beside it, over it and under it, channel k: MODEL_PAINTED
+ * at most (less as the picture is faded, as the artwork is). */
+static int detail(const uint32_t *ds, const Fade *f, int x, int y, int k)
+{
+    const int a = channel(artwork(ds, x, y), k), cap = MODEL_PAINTED * f->left / 256;
+    int most = 0;
+    for (int i = 0; i < 4; ++i) {
+        const int nx = x + (i == 0) - (i == 1), ny = y + (i == 2) - (i == 3);
+        if (nx >= 0 && nx < W && ny >= ROWS_FROM && ny < ROWS_FROM + ROWS_COUNT - ROWS_SHORT) {
+            const int d = channel(artwork(ds, nx, ny), k) - a;
+            most = d > most ? d : -d > most ? -d : most;
+        }
+    }
+    return most < cap ? most : cap;
+}
+
 /* How much of the pixel at (x, y) of bar `b` is its words' (of KEEP_ALL): how far it is from the bar alone
  * towards white (a letter's face) or black (its shadow: `dark`), the channel that says most. 0 where neither
  * can be told (the bar alone as white as a letter, where it fades over the picture's white). */
@@ -156,7 +180,7 @@ static int share(const uint32_t *ds, const Fade *f, const KhdaysLowerBar *b, int
     *dark = 0;
     for (int k = 0; k < 3; ++k) {
         const int v = channel(c, k), e = alone(ds, b, x, y, k), w = channel(f->white, k), d = black(f, k);
-        const int off = (MODEL_OFF + MODEL_PAINTED * shows_through(b, x, y) / 256) * f->left / 256;
+        const int off = MODEL_OFF * f->left / 256 + detail(ds, f, x, y, k) * shows_through(b, x, y) / 256;
         const int room = MODEL_ROOM * f->left / 256 + 1;
         if (v > e + off && w - e >= room && (v - e) * KEEP_ALL / (w - e) > most) {
             most = (v - e) * KEEP_ALL / (w - e);
@@ -186,7 +210,7 @@ static void measure(const uint32_t *ds, int last_row, float zoom, KhdaysLowerBar
             continue;
         }
         if (run >= BAR_ROWS_MIN && run <= KHDAYS_LOWER_BAR_ROWS && bars->count < KHDAYS_LOWER_BARS) {
-            uint8_t shadow[KHDAYS_LOWER_BAR_ROWS + 1][BAR_W + 2];
+            uint8_t shadow[KHDAYS_LOWER_BAR_ROWS + 2][BAR_W + 3]; /* a row and a column of none around, two columns after */
             KhdaysLowerBar *b = &bars->bar[bars->count++];
             b->r0 = y - run;
             b->r1 = y;
@@ -199,16 +223,22 @@ static void measure(const uint32_t *ds, int last_row, float zoom, KhdaysLowerBar
                     const int keep = share(ds, f, b, x, r, &dark);
                     /* (a letter's white on the picture's white is the artwork's colour too) */
                     b->keep[r - b->r0][x] = (uint8_t)(keep == 0 && at(ds, x, r) == artwork(ds, x, r) ? KEEP_ARTWORK : keep);
-                    shadow[r - b->r0][x] = (uint8_t)(dark && keep >= SHADOW);
+                    shadow[r - b->r0 + 1][x + 1] = (uint8_t)(dark && keep >= SHADOW);
                 }
             }
             /* a letter's face where the bar alone is as light (the face is grey at its top, white at its foot,
              * and the bar fades over the picture's white): the pixels its shadow lies under and to the right of,
-             * a stroke one dot thick lying and two standing */
+             * a stroke one dot thick lying and two standing -- a shadow as long as a stroke, two dots at least
+             * (one alone is a stroke's end's, beside the letter), unless the pixel is a letter's white itself,
+             * whiter than the bar is until its last columns */
             for (int r = b->r0; r < b->r1 - 1; ++r) {
                 for (int x = 0; x < BAR_W; ++x) {
-                    const uint8_t *here = shadow[r - b->r0] + x, *under = shadow[r - b->r0 + 1] + x;
-                    if (!here[0] && (here[1] || here[2] || under[0] || under[1] || under[2])) {
+                    const uint8_t *here = shadow[r - b->r0 + 1] + x + 1, *over = shadow[r - b->r0] + x + 1,
+                                  *under = shadow[r - b->r0 + 2] + x + 1;
+                    const int lying = under[0] && (under[-1] || under[1]);
+                    const int standing = (here[1] && (over[1] || under[1])) || (here[2] && (over[2] || under[2]));
+                    const int beside = here[1] || here[2] || under[0] || under[1] || under[2];
+                    if (!here[0] && (lying || standing || (beside && white(f, at(ds, x, r))))) {
                         b->keep[r - b->r0][x] = KEEP_ALL;
                     }
                 }
