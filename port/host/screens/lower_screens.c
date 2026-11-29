@@ -294,9 +294,9 @@ static int tell_new_game(const uint32_t *ds)
 
 #define TITLE_FOOT 180  /* the copyright line's grey band from here to the bottom */
 #define TITLE_TEXT 186  /* a row of the band beside its text */
-#define TITLE_PLAIN_X 2 /* a column of the band plain in every row */
+#define TITLE_WHITE 178 /* a row of the picture's white over the band, at its left edge (no menu bar so low) */
 
-/* The DS's screen at the top, the band longer under it: its own grey (at its left end) below. */
+/* The DS's screen at the top as it is, and under it the picture's own white (as faded as the picture is). */
 static int map_title(const KhdaysLowerPlace *p, float ox, float oy, float *sx, float *sy)
 {
     (void)p;
@@ -304,8 +304,8 @@ static int map_title(const KhdaysLowerPlace *p, float ox, float oy, float *sx, f
         *sx = ox;
         *sy = oy;
     } else {
-        *sx = (float)TITLE_PLAIN_X + 0.5f;
-        *sy = (float)TITLE_TEXT + 0.5f;
+        *sx = 0.5f;
+        *sy = (float)TITLE_WHITE + 0.5f;
     }
     return 1;
 }
@@ -316,7 +316,7 @@ static int tell_title(const uint32_t *ds)
     const uint32_t band = at(ds, 0, TITLE_FOOT);
     return grey(band) && sum(band) > 0 && at(ds, 0, H - 1) == band && at(ds, W / 2, TITLE_FOOT) == band &&
            at(ds, W / 2, TITLE_FOOT + 1) == band && at(ds, 2, TITLE_TEXT) == band &&
-           sum(at(ds, 0, TITLE_FOOT - 2)) > sum(band); /* the picture's white above it */
+           sum(at(ds, 0, TITLE_WHITE)) > sum(band); /* the picture's white above it */
 }
 
 /* --- The Moogle's shop: the wall, the menu or a list over it, the help box under them ----------------- */

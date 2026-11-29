@@ -930,7 +930,7 @@ static void test_plain(void)
     khdays_lower_free(&l);
 }
 
-/* The title: the DS's screen at the top, the copyright line's grey band longer under it. */
+/* The title: the DS's screen at the top, the picture's white under the copyright line's band. */
 static void test_title(void)
 {
     KhdaysLowerLayout l = {0};
@@ -941,7 +941,7 @@ static void test_title(void)
     CHECK(lay(&l) == KHDAYS_LOWER_TITLE);
     CHECK(shows(&l, 100.5f, 100.5f, &x, &y) && x == 100 && y == 100); /* the screen as it is, at the top */
     CHECK(shows(&l, 250.5f, 185.5f, &x, &y) && x == 250 && y == 185); /* the line's text where it was */
-    CHECK(shows(&l, 200.5f, 215.5f, &x, &y) && x == 2 && y == 186);   /* the band's grey below */
+    CHECK(shows(&l, 200.5f, 215.5f, &x, &y) && x == 0 && y == 178);   /* the picture's white below */
     dim(60);                                                          /* fading in */
     CHECK(lay(&l) == KHDAYS_LOWER_TITLE);
     khdays_lower_free(&l);
