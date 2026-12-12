@@ -34,6 +34,14 @@ int khdays_bottom_fit_size(int *width, int *height);
  * (host/screens/lower_layout.h; the video settings' second_screen_aspect). */
 void khdays_bottom_set_fullscreen(int on);
 
+/* The size of a picture of the port's own there (khdays_bottom_present_page): as wide as the lower screen's
+ * rectangle and, on a display taller than it, as tall as the display. 1 while one is attached. */
+int khdays_bottom_page_size(int *width, int *height);
+
+/* Shows a picture of the port's own (khdays_bottom_page_size's size, as khdays_bottom_present's `rgba`),
+ * centred, in the lower screen's place. The display takes no touch while it shows. */
+void khdays_bottom_present_page(const uint8_t *rgba, int width, int height, int pitch);
+
 /* Shows the title's logo from the HD menu (else the app's crown mark) alone, on black, on the second
  * display: while it has nothing to show (the title on the upper display), so that it is seen to be in
  * use. Drawn once; again only after something else was shown there or the display came back. */

@@ -53,6 +53,7 @@ static SDL_Window *window;
 static SDL_GPUDevice *device; /* NULL before the window is made, and while it is remade */
 #if defined(__ANDROID__)
 static void bottom_release(void);
+static void page_release(void);
 #endif
 static SDL_Renderer *renderer;
 static SDL_Texture *screens;      /* the two screens, upper above lower */
@@ -458,6 +459,7 @@ static void destroy(void)
     if (device != NULL) {
         bottom_release();
     }
+    page_release();
 #endif
     if (renderer != NULL) {
         SDL_DestroyRenderer(renderer);
@@ -2736,6 +2738,13 @@ void khdays_present_port_screen(int covered)
     port_screen = covered;
 }
 
+#if !defined(__ANDROID__)
+void khdays_present_lower_page(int (*draw)(SDL_Renderer *renderer, int width, int height))
+{
+    (void)draw; /* (no second display) */
+}
+#endif
+
 /* The scale mode for texture `t` shown as `w` x `h` DS pixels: nearest when it already has the
  * window's pixels for them (shrunk to the size shown, gfx_render.c) -- drawn one to one, a filter
  * would only blur it -- else the setting's. */
@@ -2762,10 +2771,23 @@ typedef struct BottomSlot {
     SDL_GPUFence *fence;   /* while the copy is on its way */
     Uint64 order;          /* when it was sent */
     int rows_h, rows_row0; /* the lower screen's extra rows under it: their height there, their first DS row */
+    int page_h;            /* the port's own picture instead (khdays_present_lower_page), this high; 0: no */
 } BottomSlot;
 static BottomSlot bottom_slots[BOTTOM_SLOTS];
 static int bottom_w, bottom_h;
 static Uint64 bottom_sent;
+static SDL_Texture *page; /* the port's own picture for the lower display */
+static int page_w, page_h;
+static int page_on; /* it stands for the lower screen now */
+
+static void page_release(void)
+{
+    if (page != NULL) {
+        SDL_DestroyTexture(page);
+        page = NULL;
+    }
+    page_w = page_h = page_on = 0;
+}
 
 static void bottom_release(void)
 {
@@ -2803,10 +2825,15 @@ static void bottom_show_finished(void)
             }
         }
     }
-    if (newest != NULL && !port_screen) {
+    /* (a copy sent before the port's picture came or went is the other's: the display keeps what it has) */
+    if (newest != NULL && (newest->page_h > 0) == page_on && (page_on || !port_screen)) {
         const uint8_t *rgba = (const uint8_t *)SDL_MapGPUTransferBuffer(device, newest->buffer, false);
         if (rgba != NULL) {
-            khdays_bottom_present(rgba, bottom_w, bottom_h, bottom_w * 4, newest->rows_h, newest->rows_row0);
+            if (newest->page_h > 0) {
+                khdays_bottom_present_page(rgba, bottom_w, newest->page_h, bottom_w * 4);
+            } else {
+                khdays_bottom_present(rgba, bottom_w, bottom_h, bottom_w * 4, newest->rows_h, newest->rows_row0);
+            }
             SDL_UnmapGPUTransferBuffer(device, newest->buffer);
         }
     }
@@ -2880,7 +2907,13 @@ static void send_bottom(SDL_Texture *lower, const SDL_FRect *from)
         khdays_minimap_beyond_lower_rows(row0, rows_on ? count : 0, off);
     }
     bottom_show_finished();
-    if (port_screen) {
+    if (page_on) {
+        source = (SDL_GPUTexture *)SDL_GetPointerProperty(SDL_GetTextureProperties(page),
+                                                          SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, NULL);
+        if (source == NULL || page_w != w || page_h > h + bottom_rows_room(h)) {
+            return; /* (the display changed its size: the next picture is drawn at it) */
+        }
+    } else if (port_screen) {
         /* the port's screen on the upper display stands for the game's lower one under it: the lower
          * display shows the mark rather than the page that screen replaces */
         khdays_bottom_present_mark();
@@ -2898,19 +2931,20 @@ static void send_bottom(SDL_Texture *lower, const SDL_FRect *from)
         SDL_GPUTextureRegion region;
         SDL_GPUTextureTransferInfo to;
         SDL_zero(blit);
+        slot->page_h = page_on ? page_h : 0;
         blit.source.texture = source;
-        blit.source.x = (Uint32)from->x;
-        blit.source.y = (Uint32)from->y;
-        blit.source.w = (Uint32)from->w;
-        blit.source.h = (Uint32)from->h;
+        blit.source.x = page_on ? 0 : (Uint32)from->x;
+        blit.source.y = page_on ? 0 : (Uint32)from->y;
+        blit.source.w = page_on ? (Uint32)page_w : (Uint32)from->w;
+        blit.source.h = page_on ? (Uint32)page_h : (Uint32)from->h;
         blit.destination.texture = slot->texture;
         blit.destination.w = (Uint32)w;
-        blit.destination.h = (Uint32)h;
+        blit.destination.h = page_on ? (Uint32)page_h : (Uint32)h;
         blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
         blit.filter = video.smooth_scaling ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
         SDL_BlitGPUTexture(cmd, &blit);
         slot->rows_h = 0;
-        rows = port2d_drawn ? khdays_gfx_render_lower_rows(&rows_row0, &rows_count, &rows_scale) : NULL;
+        rows = port2d_drawn && !page_on ? khdays_gfx_render_lower_rows(&rows_row0, &rows_count, &rows_scale) : NULL;
         if (rows != NULL && rows_count > 0) {
             /* the rows past the DS's, at the same scale, under the screen */
             blit.source.texture = rows;
@@ -2929,7 +2963,7 @@ static void send_bottom(SDL_Texture *lower, const SDL_FRect *from)
         SDL_zero(to);
         region.texture = slot->texture;
         region.w = (Uint32)w;
-        region.h = (Uint32)(h + slot->rows_h);
+        region.h = page_on ? (Uint32)page_h : (Uint32)(h + slot->rows_h);
         region.d = 1;
         to.transfer_buffer = slot->buffer;
         SDL_DownloadFromGPUTexture(copy, &region, &to);
@@ -2937,6 +2971,37 @@ static void send_bottom(SDL_Texture *lower, const SDL_FRect *from)
     }
     slot->fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
     slot->order = ++bottom_sent;
+}
+
+/* The picture is drawn into a texture of the window's renderer after the port's screens, and copied to the
+ * display from the next picture on (send_bottom runs before them), as late as the lower screen's. */
+void khdays_present_lower_page(int (*draw)(SDL_Renderer *renderer, int width, int height))
+{
+    int w = 0, h = 0, drew;
+    if (draw == NULL || renderer == NULL || !two_displays || video.one_screen || !khdays_bottom_page_size(&w, &h)) {
+        page_on = 0;
+        return;
+    }
+    if (h > w * KHDAYS_FRAME_H / KHDAYS_FRAME_W + bottom_rows_room(w * KHDAYS_FRAME_H / KHDAYS_FRAME_W)) {
+        /* a display taller yet (a phone upright): as tall as a copy has room for, black above and below */
+        h = w * KHDAYS_FRAME_H / KHDAYS_FRAME_W + bottom_rows_room(w * KHDAYS_FRAME_H / KHDAYS_FRAME_W);
+    }
+    if (page == NULL || page_w != w || page_h != h) {
+        page_release();
+        page = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, w, h);
+        if (page == NULL) {
+            return;
+        }
+        page_w = w;
+        page_h = h;
+    }
+    if (!SDL_SetRenderTarget(renderer, page)) {
+        page_on = 0;
+        return;
+    }
+    drew = draw(renderer, w, h);
+    SDL_SetRenderTarget(renderer, NULL);
+    page_on = drew != 0;
 }
 
 /* With the lower screen on the second display: the window shows the upper screen alone, as wide as it

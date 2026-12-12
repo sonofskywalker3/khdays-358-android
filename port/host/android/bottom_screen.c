@@ -30,6 +30,7 @@ static float touch_nx, touch_ny;
 static int *columns; /* for each destination column, the source column (nearest) */
 static int columns_src, columns_dst;
 static int mark_shown; /* the display shows the title's logo, or the crown mark (khdays_bottom_present_mark) */
+static int page_shown; /* the display shows a picture of the port's own (khdays_bottom_present_page) */
 static int fullscreen;           /* khdays_bottom_set_fullscreen */
 static KhdaysLowerLayout layout; /* the screen laid out as tall as the display, the frame shown last */
 static KhdaysLowerHeld held_clean; /* the Panels board's frame with no finger down (lower_held.h) */
@@ -92,7 +93,7 @@ JNIEXPORT void JNICALL Java_com_sonofskywalker3_khdays358_BottomScreenBridge_nat
     touch_down = 0;
     khdays_lower_held_forget(&held_clean);
     up_frames = 0;
-    mark_shown = 0;
+    mark_shown = page_shown = 0;
     surface_w = next != NULL ? ANativeWindow_getWidth(next) : 0;
     surface_h = next != NULL ? ANativeWindow_getHeight(next) : 0;
     pthread_mutex_unlock(&lock);
@@ -158,6 +159,21 @@ int khdays_bottom_fit_size(int *width, int *height)
     return attached;
 }
 
+int khdays_bottom_page_size(int *width, int *height)
+{
+    int x, y, attached;
+    pthread_mutex_lock(&lock);
+    attached = window != NULL && surface_w > 0 && surface_h > 0;
+    if (attached) {
+        fit(surface_w, surface_h, &x, &y, width, height);
+        if (*width == surface_w) {
+            *height = surface_h;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return attached;
+}
+
 static void fill(uint8_t *bits, int stride, int x0, int y0, int w, int h)
 {
     for (int y = y0; y < y0 + h; ++y) {
@@ -181,7 +197,6 @@ void khdays_bottom_present(const uint8_t *rgba, int width, int height, int pitch
         pthread_mutex_unlock(&lock);
         return;
     }
-    mark_shown = 0;
     if (!geometry_set) {
         ANativeWindow_setBuffersGeometry(window, 0, 0, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM);
         geometry_set = 1;
@@ -194,6 +209,7 @@ void khdays_bottom_present(const uint8_t *rgba, int width, int height, int pitch
         pthread_mutex_unlock(&lock);
         return;
     }
+    mark_shown = page_shown = 0; /* (a surface not locked keeps its picture, and what it says of touches) */
     surface_w = buffer.width;
     surface_h = buffer.height;
     fit(buffer.width, buffer.height, &x, &y, &w, &h);
@@ -269,6 +285,47 @@ void khdays_bottom_present(const uint8_t *rgba, int width, int height, int pitch
         }
     }
     ANativeWindow_unlockAndPost(window);
+    pthread_mutex_unlock(&lock);
+}
+
+void khdays_bottom_present_page(const uint8_t *rgba, int width, int height, int pitch)
+{
+    ANativeWindow_Buffer buffer;
+    if (rgba == NULL || width <= 0 || height <= 0) {
+        return;
+    }
+    pthread_mutex_lock(&lock);
+    if (window == NULL) {
+        pthread_mutex_unlock(&lock);
+        return;
+    }
+    if (!geometry_set) {
+        ANativeWindow_setBuffersGeometry(window, 0, 0, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM);
+        geometry_set = 1;
+    }
+    if (ANativeWindow_lock(window, &buffer, NULL) != 0) {
+        pthread_mutex_unlock(&lock);
+        return;
+    }
+    surface_w = buffer.width;
+    surface_h = buffer.height;
+    {
+        /* (of another size only for the picture or two after the display changed: cut to it) */
+        const int w = width < buffer.width ? width : buffer.width, h = height < buffer.height ? height : buffer.height;
+        const int x = (buffer.width - w) / 2, y = (buffer.height - h) / 2;
+        uint8_t *bits = (uint8_t *)buffer.bits;
+        fill(bits, buffer.stride, 0, 0, buffer.width, y);
+        fill(bits, buffer.stride, 0, y + h, buffer.width, buffer.height - (y + h));
+        fill(bits, buffer.stride, 0, y, x, h);
+        fill(bits, buffer.stride, x + w, y, buffer.width - (x + w), h);
+        for (int row = 0; row < h; ++row) {
+            memcpy(bits + ((size_t)(y + row) * (size_t)buffer.stride + (size_t)x) * 4u,
+                   rgba + (size_t)row * (size_t)pitch, (size_t)w * 4u);
+        }
+    }
+    ANativeWindow_unlockAndPost(window);
+    mark_shown = laid_out = 0;
+    page_shown = 1;
     pthread_mutex_unlock(&lock);
 }
 
@@ -528,6 +585,7 @@ void khdays_bottom_present_mark(void)
     }
     ANativeWindow_unlockAndPost(window);
     mark_shown = 1;
+    page_shown = 0;
     pthread_mutex_unlock(&lock);
 }
 
@@ -535,8 +593,8 @@ int khdays_bottom_touch(int *tx, int *ty)
 {
     int x, y, w, h, down;
     pthread_mutex_lock(&lock);
-    /* (not on the logo or the crown: the lower screen is not shown there) */
-    down = window != NULL && touch_down && !mark_shown && surface_w > 0 && surface_h > 0;
+    /* (not on the logo, the crown or the port's own picture: the lower screen is not shown there) */
+    down = window != NULL && touch_down && !mark_shown && !page_shown && surface_w > 0 && surface_h > 0;
     if (down && laid_out) {
         /* the DS pixel the touched display pixel shows */
         const int px = (int)(touch_nx * (float)surface_w), py = (int)(touch_ny * (float)surface_h);

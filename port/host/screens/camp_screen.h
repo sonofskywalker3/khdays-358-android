@@ -66,6 +66,9 @@ void khdays_camp_screen_renderer_gone(void);
 int khdays_overhaul_camp_model(KhdaysCampModel *out);
 void khdays_overhaul_camp_applied(int yes);
 int khdays_overhaul_camp_draw(SDL_Renderer *renderer);
+/* After it, with the lower screen on a second display: while its load page covers the upper one, draws the
+ * lower one's picture (the chosen file, large) over the whole render target, `width` x `height`. 0: none. */
+int khdays_overhaul_load_lower_draw(SDL_Renderer *renderer, int width, int height);
 void khdays_overhaul_camp_renderer_gone(void);
 
 #endif

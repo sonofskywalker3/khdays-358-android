@@ -591,6 +591,8 @@ static void redraw(SDL_Window *window, SDL_Renderer *renderer)
     glove_screen |= khdays_shop_screen_draw(renderer);
     glove_screen |= khdays_camp_screen_draw(renderer);      /* Mission Mode's camp menu on one screen (camp.h) */
     glove_screen |= khdays_shop_screen_draw_over(renderer); /* Mission Mode's shop and menu into each other */
+    /* the second display's picture under the load page, whose own list the game's would show there */
+    khdays_present_lower_page(khdays_mod_installed(KHDAYS_MOD_MENU_OVERHAUL) ? khdays_overhaul_load_lower_draw : NULL);
     khdays_mod_screen_draw(renderer); /* a mod's screen, the title's mods' prompt (runtime/scripts/screens.h) */
     if (khdays_mod_installed(KHDAYS_MOD_MENU_OVERHAUL) && !khdays_movie_hd_showing()) {
         draw_voice_subtitles(renderer); /* a monologue's voice: what it says */

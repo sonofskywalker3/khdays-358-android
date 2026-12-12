@@ -3094,14 +3094,14 @@ static void save_motion(const KhdaysSaveView *sl, double now)
     sp.drawn_at = now;
 }
 
-/* The load list's keys in the prompt's plate, as the port's own list shows them: the game's (A load, B
- * back), the delete key's on a file, Y the guest's game on Mission Mode's list. */
-static void load_prompt(const KhdaysLayoutFrame *fr, const KhdaysSaveView *sl)
+/* The load list's keys, as the port's own list shows them: the game's (A load, B back), the delete key's on
+ * a file, Y the guest's game on Mission Mode's list. Empty while the list shows none. */
+static void load_keys(const KhdaysSaveView *sl, unsigned short keys[256])
 {
-    unsigned short keys[256];
     const unsigned short *a = khdays_layout_string(&s.lrd, LRD_KEYS), *b = khdays_layout_string(&s.lrd, LRD_DELETE_KEY);
     const int language = sl->language > 0 && sl->language < LANGUAGES ? sl->language : 1;
     int o = 0;
+    keys[0] = 0;
     if (!sl->help || sl->ask[0] >= 0 || a == NULL) {
         return;
     }
@@ -3128,6 +3128,13 @@ static void load_prompt(const KhdaysLayoutFrame *fr, const KhdaysSaveView *sl)
         }
     }
     keys[o] = 0;
+}
+
+/* Those keys in the prompt's plate. */
+static void load_prompt(const KhdaysLayoutFrame *fr, const KhdaysSaveView *sl)
+{
+    unsigned short keys[256];
+    load_keys(sl, keys);
     prompt_plate(fr, keys);
 }
 
@@ -3349,6 +3356,225 @@ static int load_page_draw(SDL_Renderer *renderer, const KhdaysSaveView *sl, doub
     khdays_layout_shade(renderer, sl->master); /* the title's fades */
     khdays_layout_end(renderer, &fr);
     sp.drawn = 1;
+    return 1;
+}
+
+/* ---- The load list on a second display ---------------------------------------------------------- */
+
+/* With the lower screen on a second display the list's page covers the upper one alone, and the game's own
+ * list, which runs under the port's (its slot 1 the chosen file whatever its number: runtime/menus/savelist.h),
+ * would show on the lower: there this picture instead, the page's bands and pattern with the chosen file
+ * large. In units of its own, LOWER_W across the display (the AYN Thor's lower one's pixels). */
+#define LOWER_W 1240.0f
+#define LOWER_TOP 192.0f    /* the top band's height, the camp's */
+#define LOWER_BOTTOM 224.0f /* the bottom band's */
+#define LOWER_PILL_W 800.0f /* the LOAD band's part with its pill: the rest of the band is its plain part repeated */
+#define LOWER_PILL_H 176.0f /* and above its line, drawn a little otherwise there than the camp's */
+#define LOWER_PLAIN_X 560.0f  /* a column of the top band with nothing on it */
+#define LOWER_PLAIN_X2 900.0f /* and one of the bottom band */
+#define LOWER_MARGIN 60.0f
+#define LOWER_CARD_W 1120.0f /* the file's card, and its height where the display has the room (the Thor's) */
+#define LOWER_CARD_H 560.0f
+#define LOWER_CARD_GAP 42.0f /* at least this much pattern above and below it */
+#define LOWER_TEXT_X 545.0f  /* the card's words' left, and how wide they may be */
+#define LOWER_TEXT_W 530.0f
+
+/* A column of a texture `h` of the layout's units high from `sy`, stretched across the display. */
+static void lower_plain(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, float sx, float sy, float y, float h)
+{
+    float tw = 0, th = 0;
+    if (s.backdrop == NULL || !SDL_GetTextureSize(s.backdrop, &tw, &th)) {
+        return;
+    }
+    {
+        const SDL_FRect src = {sx * tw / KHDAYS_LAYOUT_W, sy * th / KHDAYS_LAYOUT_H, 1.0f, h * th / KHDAYS_LAYOUT_H};
+        const SDL_FRect dst = khdays_layout_to_window(fr, 0, y, LOWER_W, h);
+        SDL_RenderTexture(renderer, s.backdrop, &src, &dst);
+    }
+}
+
+/* The card's plate: its red (a file) or grey (none) from its top to its foot, in a thin grey edge. */
+static void lower_plate(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, const SDL_FRect *card, int red)
+{
+    static const int order[6] = {0, 1, 2, 2, 1, 3};
+    static const float shades[2][2][3] = {{{0.16f, 0.16f, 0.18f}, {0.06f, 0.06f, 0.07f}},
+                                          {{0.314f, 0.047f, 0.047f}, {0.157f, 0.024f, 0.024f}}};
+    const SDL_FRect r = khdays_layout_to_window(fr, card->x, card->y, card->w, card->h);
+    SDL_Vertex v[4];
+    SDL_zeroa(v);
+    for (int i = 0; i < 4; ++i) {
+        const float *shade = shades[red != 0][i / 2];
+        v[i].position.x = r.x + (float)(i % 2) * r.w;
+        v[i].position.y = r.y + (float)(i / 2) * r.h;
+        v[i].color.r = shade[0], v[i].color.g = shade[1], v[i].color.b = shade[2], v[i].color.a = 1.0f;
+    }
+    SDL_RenderGeometry(renderer, NULL, v, 4, order, 6);
+    khdays_layout_ring_rounded(renderer, fr, card->x, card->y, card->w, card->h, 4.0f, 4.0f, EDGE_GREY, 1.0f);
+}
+
+/* How high a line of the camp's font is drawn to be at most `room` wide: `cap`, or less. */
+static float lower_cap(const unsigned short *t, float cap, float room)
+{
+    const float ink = s.layout.ink_bottom - s.layout.ink_top;
+    const float w = ink > 0 && t != NULL ? khdays_layout_line_width(&s.layout, t, cap / ink) : 0;
+    return w > room ? cap * room / w : cap;
+}
+
+/* A saved file on the card, its top left at (x, y), everything `k` of its size. */
+static void lower_file(const KhdaysLayoutFrame *fr, const KhdaysSaveRow *r, int language, float x, float y, float k)
+{
+    const int which = khdays_saveworld_of(r->counter);
+    const KhdaysLayoutPiece *words;
+    char name[16], digits[32];
+    unsigned short line[128];
+    const float tx = x + LOWER_TEXT_X * k, room = LOWER_TEXT_W * k;
+    {
+        /* the world and its logo's words as a row has them, larger */
+        const float *world = save_place("world"), *title = save_place("title");
+        const float m = 2.3f * k, left = SDL_min(world[0], title[2] > 0 ? title[0] : world[0]);
+        const float wx = x + 35.0f * k - left * m;
+        const float wy = y + (LOWER_CARD_H * k - world[3] * m) / 2 - world[1] * m;
+        snprintf(name, sizeof(name), "world%d", which);
+        khdays_layout_draw_piece(&sp.layout, fr, name, wx + world[0] * m, wy + world[1] * m, world[2] * m, world[3] * m,
+                                 1.0f);
+        snprintf(name, sizeof(name), "title%d", which);
+        if (title[2] > 0 && title[3] > 0 && (words = khdays_layout_piece(&sp.layout, name)) != NULL && words->w > 0 &&
+            words->h > 0) {
+            const float f = SDL_min(title[2] / words->w, title[3] / words->h) * m, tw = words->w * f, th = words->h * f;
+            khdays_layout_draw_piece(&sp.layout, fr, name, wx + title[0] * m + (title[2] * m - tw) / 2,
+                                     wy + (title[1] + title[3]) * m - th, tw, th, 1.0f);
+        }
+    }
+    with_number(khdays_layout_string(&s.info, INFO_DAY), r->day, line, 128);
+    camp_text(fr, line, tx, y + 80.0f * k, lower_cap(line, 80.0f * k, room), WHITE, 0);
+    {
+        /* the level and the difficulty after it, the two as wide as the room at most */
+        static const Uint8 grey[3] = {205, 205, 205};
+        const unsigned short *how = r->difficulty < 3 ? s.difficulty[r->difficulty] : NULL;
+        const float ink = s.layout.ink_bottom - s.layout.ink_top, gap = 50.0f * k;
+        float cap = 56.0f * k, w = 0;
+        with_number(khdays_layout_string(&s.sav, SAV_LEVEL), r->level, line, 128);
+        if (ink > 0) {
+            w = khdays_layout_line_width(&s.layout, line, cap / ink) +
+                (how != NULL ? khdays_layout_line_width(&s.layout, how, cap / ink) : 0);
+        }
+        cap = w > room - gap ? cap * (room - gap) / w : cap;
+        w = camp_text(fr, line, tx, y + 226.0f * k, cap, WHITE, 0);
+        camp_text(fr, how, tx + w + gap, y + 226.0f * k, cap, grey, 0);
+    }
+    {
+        char munny_name[16];
+        const char *piece = save_piece_in("munny", language, munny_name, sizeof(munny_name));
+        const KhdaysLayoutPiece *word = khdays_layout_piece(&sp.layout, piece);
+        const float cap = 52.0f * k, wh = cap * 0.8f, wy = y + 346.0f * k + (cap - wh) / 2;
+        float ww = 0;
+        if (word != NULL && word->h > 0) {
+            ww = word->w * wh / word->h;
+            khdays_layout_draw_tinted(&sp.layout, fr, piece, tx + cap * 0.07f, wy + cap * 0.07f, ww, wh, BLACK, 0.8f);
+            khdays_layout_draw_tinted(&sp.layout, fr, piece, tx, wy, ww, wh, sp.munny_word, 1.0f);
+            ww += cap * 0.7f;
+        }
+        snprintf(digits, sizeof(digits), "%u", (unsigned)r->munny);
+        khdays_layout_utf8(digits, line, 128);
+        camp_text(fr, line, tx + ww, y + 346.0f * k, lower_cap(line, cap, room - ww), sp.munny_digits, 0);
+    }
+    snprintf(digits, sizeof(digits), "%u:%02u", (unsigned)(r->seconds / 3600), (unsigned)(r->seconds / 60 % 60));
+    khdays_layout_utf8(digits, line, 128);
+    camp_text(fr, line, tx, y + 446.0f * k, 62.0f * k, WHITE, 0);
+}
+
+/* What the lower band says: the list's help, and its keys in their plate. */
+static void lower_help(const KhdaysLayoutFrame *fr, const KhdaysSaveView *sl, float y)
+{
+    const unsigned short *t = khdays_layout_string(&s.lrd, LRD_TITLE);
+    const float ink = s.layout.ink_bottom - s.layout.ink_top, wide = LOWER_W - 2 * LOWER_MARGIN;
+    unsigned short keys[256], line[128];
+    if (!sl->help || sl->ask[0] >= 0 || t == NULL || ink <= 0) {
+        return;
+    }
+    for (float ly = y + 38.0f; *t != 0; ly += 40.0f) {
+        int n = 0;
+        for (; *t != 0 && *t != '\n'; ++t) {
+            if (n < 127) {
+                line[n++] = *t;
+            }
+        }
+        line[n] = 0;
+        camp_text(fr, line, LOWER_MARGIN, ly, lower_cap(line, 26.0f, wide), WHITE, 0);
+        t += *t == '\n';
+    }
+    load_keys(sl, keys);
+    if (keys[0] != 0) {
+        const float cap = lower_cap(keys, 24.0f, wide - 60.0f), pad = cap * 1.1f, h = cap * 2.6f;
+        const float w = khdays_layout_line_width(&s.layout, keys, cap / ink) + 2 * pad;
+        const float x = LOWER_W - LOWER_MARGIN / 2 - w, ky = y + LOWER_BOTTOM - 38.0f - h;
+        khdays_layout_fill_rounded(s.layout.renderer, fr, x, ky, w, h, h / 2, BLACK, PLATE_ALPHA);
+        khdays_layout_ring_rounded(s.layout.renderer, fr, x, ky, w, h, h / 2, PLATE_EDGE, EDGE_GREY, 1.0f);
+        camp_text(fr, keys, x + pad, ky + (h - cap) / 2, cap, WHITE, 0);
+    }
+}
+
+int khdays_overhaul_load_lower_draw(SDL_Renderer *renderer, int width, int height)
+{
+    static KhdaysSaveView list;
+    KhdaysLayoutFrame fr;
+    SDL_FRect card;
+    float high, k;
+    const double now = seconds_now();
+    char name[32];
+    if (!sp.drawn || width <= 0 || height <= 0) {
+        return 0;
+    }
+    khdays_savelist_view(&list);
+    if (list.screen != KHDAYS_SAVELIST_LOAD || renderer != s.layout.renderer || !s.ok || !save_ready()) {
+        return 0;
+    }
+    SDL_zero(fr);
+    fr.scale = (float)width / LOWER_W;
+    high = (float)height / fr.scale;
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    files_pattern_part(renderer, &fr, now, 0, 0, LOWER_W, high, 1.0f);
+    lower_plain(renderer, &fr, LOWER_PLAIN_X, 0, 0, LOWER_TOP);
+    lower_plain(renderer, &fr, LOWER_PLAIN_X2, KHDAYS_LAYOUT_H - LOWER_BOTTOM, high - LOWER_BOTTOM, LOWER_BOTTOM);
+    {
+        /* the LOAD pill, in the game's language */
+        const float *band = save_place("band");
+        const KhdaysLayoutPiece *p =
+            khdays_layout_piece(&sp.layout, save_piece_in("band_load", list.language, name, sizeof(name)));
+        if (p != NULL && band[2] > 0 && band[3] > 0) {
+            const SDL_FRect src = {p->u, p->v, p->w * LOWER_PILL_W / band[2], p->h * LOWER_PILL_H / band[3]};
+            const SDL_FRect dst = khdays_layout_to_window(&fr, 0, band[1], LOWER_PILL_W, LOWER_PILL_H);
+            SDL_RenderTexture(renderer, sp.layout.atlas, &src, &dst);
+        }
+    }
+    /* the card, smaller on a display less tall */
+    card.h = SDL_min(LOWER_CARD_H, high - LOWER_TOP - LOWER_BOTTOM - 2 * LOWER_CARD_GAP);
+    card.w = LOWER_CARD_W;
+    card.x = (LOWER_W - card.w) / 2;
+    card.y = LOWER_TOP + (high - LOWER_TOP - LOWER_BOTTOM - card.h) / 2;
+    k = card.h / LOWER_CARD_H;
+    if (k > 0) {
+        const int file = list.cursor >= 0 && list.cursor < KHDAYS_SLOT_COUNT;
+        const KhdaysSaveRow *r = &list.rows[file ? list.cursor : 0];
+        const int language = list.language > 0 && list.language < LANGUAGES ? list.language : 1;
+        lower_plate(renderer, &fr, &card, file && r->state == KHDAYS_SLOT_SAVED);
+        if (file && r->state == KHDAYS_SLOT_SAVED) {
+            lower_file(&fr, r, language, card.x + (card.w - LOWER_CARD_W * k) / 2, card.y, k);
+        } else {
+            const unsigned short *words = !file                              ? sp.guest[language]
+                                          : r->state == KHDAYS_SLOT_BROKEN ? khdays_layout_string(&s.sav, SAV_CORRUPT)
+                                                                             : sp.load_empty[language];
+            const float cap = lower_cap(words, 44.0f * k, card.w - 2 * LOWER_MARGIN);
+            const float ink = s.layout.ink_bottom - s.layout.ink_top;
+            const float w = words != NULL && ink > 0 ? khdays_layout_line_width(&s.layout, words, cap / ink) : 0;
+            camp_text(&fr, words, (LOWER_W - w) / 2, card.y + (card.h - cap) / 2, cap, WHITE, 0);
+        }
+    }
+    lower_help(&fr, &list, high - LOWER_BOTTOM);
+    khdays_layout_shade(renderer, list.master); /* the title's fades, as the page's */
     return 1;
 }
 

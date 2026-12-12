@@ -122,6 +122,10 @@ int khdays_present_one_picture(void);
  * character select) covered the whole window last frame: with the lower screen on a second display,
  * that display then shows the mark, not the game's page under the port's screen. */
 void khdays_present_port_screen(int covered);
+/* A picture of the port's own for the second display, in the lower screen's place: `draw` draws it over the
+ * whole render target (width x height) and returns 1, or 0 when there is none now (NULL: never). Called each
+ * picture after the port's screens; nothing without a second display. */
+void khdays_present_lower_page(int (*draw)(SDL_Renderer *renderer, int width, int height));
 
 /* A render event: after a device reset the picture is uploaded again; after a lost device the
  * renderer is made again. Returns the renderer to use from now on (`*renewed` set when new: the

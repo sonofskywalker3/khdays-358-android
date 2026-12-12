@@ -75,3 +75,13 @@ there; they are asked for all along while Fullscreen is chosen, so a list is lai
 Not laid out (the DS's shape): the tutorial pages shown during a mission, whose
 black page the bars continue (the pointers from its text boxes to its pictures
 cross every row between them, so none can be repeated).
+
+## The port's own picture there
+
+With the Menu Overhaul the Load list is the port's, drawn on the upper display; the game's own list runs
+under it with the chosen file always in its slot 1. The lower display then shows a picture of the port's
+instead: the LOAD band, the chosen file large (its world, day, level, difficulty, munny and time; "No data."
+on an empty slot), the help and the keys, fading with the page (`overhaul_camp_screen.c`
+khdays_overhaul_load_lower_draw). It is drawn into a texture as wide as the lower screen's rectangle and as
+tall as the display (`gpu_present.c` khdays_present_lower_page), copied to the display as the lower screen is,
+past the layouts above, and takes no touch (`bottom_screen.c` khdays_bottom_present_page).
