@@ -1934,7 +1934,53 @@ static int finer_than_ds(const KhdaysFramePackage *p)
  * the rest, which are the 3D or the backdrop alone and need no shape looked at -- most of a field's picture.
  * On the picture's 8 x 8 tiles (whole dispatch groups), each tile in one set, as one_reads' parts. The first
  * set's parts each with the shapes reaching them (onescreen.hlsl reach_low: each shape looked at costs a texel
- * its words, read one by one), or with every shape when those parts are too many. */
+ * its words, read one by one), or with every shape when those parts are too many.
+ * A shape doesn't reach a tile where all it would read of engine A's 2D is empty (`empty_2d`): most of the boxes
+ * the field's commands, portrait and map are cut out with. */
+static struct {
+    int ok; /* the screen engine A has now was told apart by tile (sort_parts) */
+    uint8_t tile[ONE_TILES_Y][KHDAYS_FRAME_W / ONE_TILE]; /* 1: nothing but the 3D shows in it */
+} empty_2d;
+
+/* Whether the shape of words w reads nothing but empty tiles for the picture's texels x0..x1, y0..y1 (past the last).
+ * Its source there, a texel and a dot wider each side (ko_pixel's footprint and the rounding), held to its rectangle
+ * as ko_pixel holds it. */
+static int reads_empty(const uint32_t *w, int scale, int x0, int y0, int x1, int y1)
+{
+    const float texel = 1.0f / (float)scale;
+    float f[KO_WORDS], lo[2], hi[2];
+    memcpy(f, w, sizeof(f));
+    for (int axis = 0; axis < 2; ++axis) {
+        const float from = f[KO_SRC_X + axis], size = f[KO_SRC_W + axis], at = f[KO_DST_X1 + axis];
+        const float by = f[KO_SCALE_X + axis], last = axis == 0 ? KHDAYS_FRAME_W - 1.0f : KHDAYS_FRAME_H - 1.0f;
+        float a, b;
+        if (!(by > 0.0f) || !(size > 0.0f) || !finite_dots(by) || !finite_dots(from) || !finite_dots(size)) {
+            return 0;
+        }
+        a = ((float)(axis == 0 ? x0 : y0) * texel - texel - at) / by - 1.0f;
+        b = ((float)(axis == 0 ? x1 : y1) * texel + texel - at) / by + 1.0f;
+        if ((w[KO_FLAGS] & (axis == 0 ? KOF_MIRROR_X : KOF_MIRROR_Y)) != 0u) {
+            const float turned = size - a;
+            a = size - b;
+            b = turned;
+        }
+        if (by < 1.0f) { /* (one enlarged takes the texel where it falls) */
+            a = clamp_dots(a, size);
+            b = clamp_dots(b, size);
+        }
+        lo[axis] = clamp_dots(from + a - 1.0f, last);
+        hi[axis] = clamp_dots(from + b + 1.0f, last);
+    }
+    for (int ty = (int)lo[1] / ONE_TILE; ty <= (int)hi[1] / ONE_TILE; ++ty) {
+        for (int tx = (int)lo[0] / ONE_TILE; tx <= (int)hi[0] / ONE_TILE; ++tx) {
+            if (!empty_2d.tile[ty][tx]) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 #define COVER_TILES_X 512
 #define COVER_TILES_Y 160
 #define COVER_PARTS 96
@@ -1981,7 +2027,9 @@ static int cover_parts(uint64_t (*marked)[COVER_TILES_X], int tiles_x, int tiles
     return 1;
 }
 
-static void one_covers(const KhdaysOneScreenDraw *one, int scale, int width, int height, OneCovers *out)
+/* `empty`: the shapes may be left out where engine A's 2D is empty; `upper`: the engine of the upper screen. */
+static void one_covers(const KhdaysOneScreenDraw *one, int scale, int width, int height, int upper, int empty,
+                       OneCovers *out)
 {
     static uint64_t marked[COVER_TILES_Y][COVER_TILES_X];
     const int tiles_x = (width + 7) / 8, tiles_y = (height + 7) / 8;
@@ -1997,6 +2045,10 @@ static void one_covers(const KhdaysOneScreenDraw *one, int scale, int width, int
         const uint32_t *w = one->shapes + (size_t)i * KO_WORDS;
         float x1, y1, x2, y2;
         int c0 = 0, c1 = tiles_x - 1, r0 = 0, r1 = tiles_y - 1;
+        /* (a forced shape shows its empty texels too; a repeated one's source is not followed) */
+        const int may_be_empty =
+            empty && ((w[KO_FLAGS] & KOF_LOWER) != 0u ? !upper : upper) == 0 &&
+            (w[KO_FLAGS] & (KOF_3D | KOF_IMAGE | KOF_FORCE | KOF_REPEAT_X | KOF_REPEAT_Y)) == 0u;
         memcpy(&x1, &w[KO_DST_X1], 4);
         memcpy(&y1, &w[KO_DST_Y1], 4);
         memcpy(&x2, &w[KO_DST_X2], 4);
@@ -2017,6 +2069,9 @@ static void one_covers(const KhdaysOneScreenDraw *one, int scale, int width, int
         }
         for (int ty = r0; ty <= r1; ++ty) {
             for (int tx = c0; tx <= c1; ++tx) {
+                if (may_be_empty && reads_empty(w, scale, tx * 8, ty * 8, tx * 8 + 8, ty * 8 + 8)) {
+                    continue;
+                }
                 marked[ty][tx] |= (uint64_t)1 << (i < 63 ? i : 63);
             }
         }
@@ -2382,6 +2437,9 @@ static void sort_parts(int e, const uint32_t *records, int columns, int (*parts)
     static uint8_t kind[KHDAYS_FRAME_H / SORTED_TILE][KHDAYS_GPU2D_MAX_COLUMNS / SORTED_TILE + 1]; /* 0: in no part */
     const int across = (columns + SORTED_TILE - 1) / SORTED_TILE, down = KHDAYS_FRAME_H / SORTED_TILE;
     SDL_zero(sorted[e]);
+    if (e == 0) {
+        empty_2d.ok = 0;
+    }
     if (across > (int)SDL_arraysize(kind[0])) {
         return;
     }
@@ -2403,6 +2461,14 @@ static void sort_parts(int e, const uint32_t *records, int columns, int (*parts)
                 kind[y / SORTED_TILE][x / SORTED_TILE] = (uint8_t)(1 + only);
             }
         }
+    }
+    if (e == 0 && columns == KHDAYS_FRAME_W) {
+        for (int ty = 0; ty < down; ++ty) {
+            for (int tx = 0; tx < across; ++tx) {
+                empty_2d.tile[ty][tx] = kind[ty][tx] == 2;
+            }
+        }
+        empty_2d.ok = 1;
     }
     for (int ty = 0; ty < down; ++ty) {
         for (int tx = 0, end; tx < across; tx = end) {
@@ -2661,6 +2727,9 @@ static int cpu_screen(SDL_GPUCommandBuffer *cmd, const KhdaysFramePackage *p, in
                 SDL_UploadToGPUTexture(copy, &from, &to, true);
             }
             SDL_EndGPUCopyPass(copy);
+        }
+        if (e == 0) {
+            empty_2d.ok = 0;
         }
         if (with3d) {
             sorted[e].ok = 0;
@@ -3392,6 +3461,10 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
             continue;
         }
         cpu_shown[e] = NULL; /* (the card draws it) */
+        if (e == 0 && !reference) { /* (the reference is drawn whole, and what is known of the screen as good after it) */
+            empty_2d.ok = 0;
+            cpu_kept[e].ok = 0; /* (told apart again when it is the CPU's again) */
+        }
         if (!gpu_skip("layers")) {
             /* each layer's colour at each DS pixel, looked up once for the N x N output pixels */
             Layers2dParams lp;
@@ -3823,7 +3896,15 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
             /* the texels a shape can reach, then the rest without the shapes (one_covers): no texel twice.
              * KHDAYS_GPU_SKIP=tiles draws the picture in one piece, to measure */
             const uint32_t shape_count = op.shape_count;
-            one_covers(one, scale, (int)op.width, (int)op.height, &covers);
+            /* engine A's 2D apart from its 3D is nothing where only the 3D shows, unless that is translucent
+             * (kt_colour): never over an opaque rear plane, the DS's blending keeping the larger alpha */
+            const int empty =
+                empty_2d.ok && raster && !gpu_skip("empty") &&
+                (sent_flags[0] & KDF_SPLIT) != 0u && /* (upload_desc's: the package's does not say) */
+                only3d_reads(op.disp3dcnt, op.hud3d, op.scale, op.scale3d, op.smooth3d) &&
+                (khdays_gfx_only3d_blends(p->desc2d[0]) == 0u ||
+                 (((op.clear_color >> 16) & 31u) == 31u && (op.disp3dcnt & 0x4008u) == 8u));
+            one_covers(one, scale, (int)op.width, (int)op.height, upper, empty, &covers);
             if (covers.count[0] < 0 || !partial_2d || reference || gpu_skip("tiles")) {
                 covers.count[0] = 1;
                 covers.count[1] = 0;
@@ -3831,6 +3912,26 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
                 covers.rect[0][0][2] = (int)op.width;
                 covers.rect[0][0][3] = (int)op.height;
                 covers.reach[0][0] = ~(uint64_t)0;
+            }
+            {
+                /* KHDAYS_PERF: how much of the picture's shapes are looked at for, every 300 pictures */
+                static int asked = -1, pictures;
+                if (asked < 0) {
+                    asked = SDL_getenv("KHDAYS_PERF") != NULL;
+                }
+                if (asked && !reference && ++pictures == 300) {
+                    long texels = 0;
+                    for (int k = 0; k < covers.count[0]; ++k) {
+                        const int *r = covers.rect[0][k];
+                        texels += (long)(r[2] - r[0]) * (r[3] - r[1]);
+                    }
+                    fprintf(stderr,
+                            "host: the one-screen picture's shapes looked at for %ld of %ld texels in %d parts, the rest "
+                            "in %d%s\n",
+                            texels, (long)op.width * (long)op.height, covers.count[0], covers.count[1],
+                            empty ? " (what is empty of the 2D left out)" : "");
+                    pictures = 0;
+                }
             }
             /* the rest where only the 3D is (no picture behind it, no brightness by halves): a pass of its own, below */
             bare = raster && backdrop == no_backdrop && !one->hide3d_all && one->rule != (int)KOB_HALVES &&

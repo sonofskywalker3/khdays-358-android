@@ -407,6 +407,11 @@ told apart when the records are made, `sort_parts`) and, on every card, of
 edge marking on, the HUD's 3D drawn apart, or the 3D smoothed up to a finer 2D, whose
 finishing only the others do, nor with a colour effect on the 3D or the backdrop.
 `KHDAYS_GPU_SKIP=only3d` leaves those tiles to the others, to compare.
+A shape does not reach a tile where all it reads of engine A's 2D is empty
+(`reads_empty`): the boxes the field's commands, portrait and map are cut out with are
+mostly that. Only over an opaque rear plane with the DS's blending on, or with no
+blending over the backdrop: a translucent 3D would leave its share there.
+`KHDAYS_GPU_SKIP=empty` looks at every shape, to compare.
 
 Before each screen's composition, `shaders/layers2d.hlsl` looks each layer's
 colour up once for each DS pixel (the N x N output pixels of a DS pixel would
