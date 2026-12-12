@@ -399,6 +399,15 @@ drawn on the CPU too, when its commands change (`gfx/sequence_cpu.c`). The card
 still composes a screen with the radar's picture, or with an element in the 3D's
 own layer. `KHDAYS_PERF` says what it took, and why a screen was left to the card.
 
+Where nothing but the 3D shows over the backdrop -- most of a field -- a pass of a
+few instructions, `shaders/only3d.hlsl` (`gfx/only3d.h`, checked by
+`khdays-elements`), draws in the place of `records2d.hlsl` (8 x 8 tiles of DS pixels
+told apart when the records are made, `sort_parts`) and, on every card, of
+`onescreen.hlsl` in the one-screen picture's tiles no shape reaches. Not with fog or
+edge marking on, the HUD's 3D drawn apart, or the 3D smoothed up to a finer 2D, whose
+finishing only the others do, nor with a colour effect on the 3D or the backdrop.
+`KHDAYS_GPU_SKIP=only3d` leaves those tiles to the others, to compare.
+
 Before each screen's composition, `shaders/layers2d.hlsl` looks each layer's
 colour up once for each DS pixel (the N x N output pixels of a DS pixel would
 each look it up again): `compose2d.hlsl` takes those, and looks up itself only
@@ -577,11 +586,16 @@ reference) are one draw.
 Most polygons need little of that: `native3d_plain.hlsl` is the same shader
 without replacement textures, texture smoothing, edges, clip volumes and shadow
 receivers, for the polygons (and lists) with none of them (`plain_polygon`). The
-polygon's words come to it with the corners, and the texture memory is bound as a
-texture of its 32-bit words, RGBA8 (`gpu_raster3d.c` `vram_texels`, the changed pages
-copied into it as into the buffer), which a card reads through its texture cache.
-On an Adreno 610 the full shader took 44 ms for the field at 2x; a constant
-colour, 5. `KHDAYS_PLAIN_3D=0` leaves every polygon to the full one. The shader is
+polygon's words come to it with the corners, and its texture is read from one
+2048 x 1024 picture of the list's textures decoded on the CPU (`gpu/texture_atlas.c`),
+a texel a read where the DS's formats take up to five. A texture is decoded when first
+drawn and again when a page of memory it reads changed (for a palette's page, when its
+own colours did); one the picture has no room for is drawn by the full shader, and the
+picture is emptied for a later list. Decoding also says whether the texture has
+translucent texels, or clear ones: without the first a polygon is not drawn twice, and
+with neither it is drawn by `native3d_solid.hlsl`, which leaves no pixel out, so the card
+tests the depth before it works out a colour. On an Adreno 610 the full shader took
+44 ms for the field at 2x; a constant colour, 5. `KHDAYS_PLAIN_3D=0` leaves every polygon to the full one. The shader is
 part of the draw's pipeline, but ends no run of polygons drawn twice: the opaque
 pixels of all still come before the translucent ones of any.
 

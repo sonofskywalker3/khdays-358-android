@@ -311,7 +311,7 @@ endif()
 # The DS's 2D display engines and its 3D rendering engine in software, pure
 # (they read the state they are given): the references the port's own
 # graphics are checked against, shared by the game and the tests.
-add_library(khdays-gpu STATIC gpu/gpu2d.c gpu/gpu3d.c gpu/texdecode.c gpu/vram_map.c)
+add_library(khdays-gpu STATIC gpu/gpu2d.c gpu/gpu3d.c gpu/texdecode.c gpu/texture_atlas.c gpu/vram_map.c)
 target_compile_options(khdays-gpu PRIVATE ${KHDAYS_C_FLAGS})
 
 # The sound: the DS's channels and mixer, the port's own sound driver and
@@ -1197,6 +1197,11 @@ add_executable(khdays-elements-test tests/elements_test.c)
 target_link_libraries(khdays-elements-test PRIVATE khdays-gfx)
 target_compile_options(khdays-elements-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-elements COMMAND khdays-elements-test)
+# The 3D's textures decoded into one picture for the card.
+add_executable(khdays-texture-atlas-test tests/texture_atlas_test.c)
+target_link_libraries(khdays-texture-atlas-test PRIVATE khdays-gpu)
+target_compile_options(khdays-texture-atlas-test PRIVATE /W4 /std:c17)
+add_test(NAME khdays-texture-atlas COMMAND khdays-texture-atlas-test)
 # The 3D's texture memory past the DS's: a file's bank, the draws from it, its textures decoded once.
 add_executable(khdays-texture-banks-test tests/texture_banks_test.c runtime/display/texture_banks.c)
 target_link_libraries(khdays-texture-banks-test PRIVATE khdays-gpu)

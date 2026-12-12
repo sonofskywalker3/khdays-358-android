@@ -5,6 +5,7 @@
 
 #include "g3d_texels.hlsli"
 
+#if !defined(G3D_PLAIN)
 // Texture smoothing (the port's option): whether a pixel shows is the DS's (the nearest texel's alpha),
 // so cut-outs keep their shape; its colour the four texels around blended by distance and alpha, only
 // texels the polygon maps (`bounds`). The same format as texel.
@@ -35,6 +36,7 @@ uint smoothed_texel(uint param, uint pltt, float s, float t, int4 bounds)
         return c.x | (c.y << 5) | (c.z << 10) | (nearest & (31u << 16));
     }
 }
+#endif
 
 int expand5(int c)
 {
@@ -73,6 +75,7 @@ uint toon_entry(uint index)
     return (index & 1u) != 0u ? word >> 16 : word & 0xffffu;
 }
 
+#if !defined(G3D_PLAIN)
 // The rear plane at DS pixel (sx, sy) (gpu3d.c rear_plane): the clear colour, alpha, depth and fog, or
 // the clear image's from texture slots 2 and 3. RGB at the pass's precision and alpha 0-31 in `color`.
 struct RearPlane {
@@ -103,3 +106,4 @@ RearPlane rear_plane_at(int sx, uint sy)
         return r;
     }
 }
+#endif

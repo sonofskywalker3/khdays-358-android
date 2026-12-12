@@ -21,12 +21,11 @@ ByteAddressBuffer verts : register(t1, space0);
 ByteAddressBuffer vram : register(t2, space0);
 ByteAddressBuffer hd : register(t3, space0);
 #elif defined(NATIVE3D_PLAIN)
-// (the texture memory as a texture, read with Load: the sampler is what Vulkan's and SDL's binding carries)
-[[vk::combinedImageSampler]] [[vk::binding(0, 2)]] Texture2D<float4> vram_texels : register(t0, space2);
+// (the decoded textures, gpu/texture_atlas.h, read with Load: the sampler is what Vulkan's and SDL's binding carries)
+[[vk::combinedImageSampler]] [[vk::binding(0, 2)]] Texture2D<float4> atlas : register(t0, space2);
 [[vk::combinedImageSampler]] [[vk::binding(0, 2)]] SamplerState unused : register(s0, space2);
 ByteAddressBuffer polys : register(t1, space2); // (named by g3d_list.hlsli's functions: neither is read or bound)
 ByteAddressBuffer verts : register(t2, space2);
-#define VRAM_TEXTURE 512u
 #define G3D_PLAIN
 #else
 // (after native3d_clip_at.hlsli's two textures: SDL's order, the textures then the buffers)
@@ -53,7 +52,8 @@ struct Corner {
     nointerpolation uint polygon : TEXCOORD3;  // its index in the list, which of its pixels drawn (bits 30-31)
     nointerpolation uint art : TEXCOORD4;      // pixel_art(p): smoothing leaves it sharp
     nointerpolation int4 texels : TEXCOORD5;   // polygon_texels(p)
-    nointerpolation uint4 own : TEXCOORD6;     // the polygon's attr, tex, pltt and flags, for native3d_plain.hlsl
+    nointerpolation uint4 own : TEXCOORD6;     // the polygon's attr, tex, flags and its texture's place in the
+                                               // decoded ones (gpu_native3d.c), for native3d_plain.hlsl
 };
 
 #if defined(STAGE_VS)
@@ -77,7 +77,7 @@ Corner vs_main(uint2 c : TEXCOORD0)
     o.polygon = c.y;
     o.art = smoothing && p.replacement < 0 && pixel_art(p) ? 1u : 0u;
     o.texels = smoothing ? polygon_texels(p) : int4(0, 0, 0, 0);
-    o.own = uint4(p.attr, p.tex, p.pltt, (uint)p.flags);
+    o.own = uint4(p.attr, p.tex, (uint)p.flags, p.shadow);
     return o;
 }
 #endif
@@ -148,8 +148,8 @@ Targets ps_main(Corner i)
     Polygon p = (Polygon)0;
     p.attr = i.own.x;
     p.tex = i.own.y;
-    p.pltt = i.own.z;
-    p.flags = (int)i.own.w;
+    p.flags = (int)i.own.z;
+    p.shadow = i.own.w;
     p.replacement = -1;
 #else
     const float footprint = max(length(ddx(st)), length(ddy(st))); // texels a pixel spans
@@ -166,9 +166,11 @@ Targets ps_main(Corner i)
 #endif
     const int alpha = polygon_alpha(p, i.shade.w, edge);
     Targets o = (Targets)0;
+#if !defined(NATIVE3D_SOLID)
     if (alpha == 0) {
         discard;
     }
+#endif
 #if !defined(NATIVE3D_PLAIN)
     // a clip volume showing here (docs/RENDERING.md, "Clip volumes"): what is not its owner's, the HUD's, a
     // sequence or a marker is left out inside the volume and behind it
@@ -236,17 +238,23 @@ Targets ps_main(Corner i)
     }
     {
         const int4 c = polygon_color(p, alpha, i.shade.xyz, st.x, st.y, footprint, i.art != 0u, i.texels);
+#if defined(NATIVE3D_SOLID)
+        const bool opaque = true;
+#else
         const bool opaque = c.w == 31 && mode != 3u;
+#endif
         const float3 rgb = (float3)c.xyz / (fine != 0u ? 255.0f : 63.0f);
         // the DS's blend: (colour (a + 1) + what was there (31 - a)) / 32; an opaque pixel replaces
         const float s = opaque || (disp3dcnt & 8u) == 0u ? 1.0f : (float)(c.w + 1) / 32.0f;
         const uint fog = (p.attr >> 15) & 1u;
+#if !defined(NATIVE3D_SOLID)
         if ((disp3dcnt & 4u) != 0u ? c.w <= (int)(alpha_ref & 31u) : c.w == 0) {
             discard; // the alpha test
         }
         if ((pixels == 1u && !opaque) || (pixels == 2u && opaque)) {
             discard; // the other draw's
         }
+#endif
         o.colour = float4(rgb * s, s);
         o.first = float4(rgb, 1.0f);
         // an opaque pixel takes its polygon's fog bit, a translucent one only clears it
@@ -255,7 +263,7 @@ Targets ps_main(Corner i)
         // (blue: a clip volume's owner's polygon ID and fog bit, plus one, for native3d_clip_end.hlsl; only an
         // owner's pipeline writes the channel)
         o.flags = float4(opaque ? 0.0f : 1.0f, (float)(((uint)p.flags >> 3) & 1u), (float)(1u + id + fog * 64u) / 255.0f,
-                         (float)c.w / 31.0f);
+                         opaque ? 1.0f : (float)c.w / 31.0f);
     }
     return o;
 }

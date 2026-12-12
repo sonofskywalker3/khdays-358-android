@@ -3,7 +3,8 @@
 // g3d_vram.hlsli; the includer declares `polys`, `verts` (read by their bytes), `hd` (the replacements,
 // host/render/gpu_hd.h: 4 words each, then their texels, RGBA8, red low) and, in its constant buffer,
 // smooth, width and scale besides g3d_vram.hlsli's. With G3D_PLAIN defined, the colour of a polygon without
-// a replacement texture and without smoothing (native3d_plain.hlsl): `hd` is not needed.
+// a replacement texture and without smoothing (native3d_plain.hlsl), its texture decoded at p.shadow: `hd` is
+// not needed.
 
 #include "g3d_list.hlsli"
 
@@ -213,15 +214,19 @@ int4 polygon_color(Polygon p, int alpha, float3 shade, float s, float t, float f
 #endif
             {
 #if defined(G3D_PLAIN)
-                const uint tx = texel(p.tex, p.pltt, (int)floor(s), (int)floor(t));
+                const uint4 tx = atlas_texel(p.tex, p.shadow, (int)floor(s), (int)floor(t));
+                at5 = (int)(tx.w >> 3);
+                rt = fine != 0u ? (int)tx.x : expand5((int)(tx.x >> 3)); // channel5
+                gt = fine != 0u ? (int)tx.y : expand5((int)(tx.y >> 3));
+                bt = fine != 0u ? (int)tx.z : expand5((int)(tx.z >> 3));
 #else
                 const uint tx = (smooth & 1u) != 0u && !art ? smoothed_texel(p.tex, p.pltt, s, t, texels)
                                                             : texel(p.tex, p.pltt, (int)floor(s), (int)floor(t));
-#endif
                 at5 = (int)((tx >> 16) & 31u);
                 rt = channel5((int)(tx & 31u));
                 gt = channel5((int)((tx >> 5) & 31u));
                 bt = channel5((int)((tx >> 10) & 31u));
+#endif
             }
             at6 = expand_alpha(at5);
         }

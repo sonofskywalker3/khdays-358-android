@@ -327,7 +327,7 @@ static void records(void)
                                           {texels_of_sheets[2], 32, 32, 2u | 1u << 8 | 4u << 16},
                                           {texels_of_sheets[3], 64, 64, 3u | 2u << 8 | 4u << 16},
                                           {texels_of_sheets[4], 128, 128, 4u | 4u << 8 | 64u << 16}};
-    long compared = 0, with_3d = 0, by_place = 0, wrong = 0, sprite_over = 0;
+    long compared = 0, with_3d = 0, by_place = 0, wrong = 0, sprite_over = 0, only3d = 0;
     memset(rows, 0xff, sizeof(rows));
     for (int i = 0; i < 5; ++i) {
         for (int t = 0; t < 2 * 128 * 128; ++t) {
@@ -368,6 +368,12 @@ static void records(void)
             job.hd_bg = hd_bg;
             job.hd_obj = hd_obj;
             job.sheets = sheets;
+        }
+        if (s % 4 == 1) {
+            /* the 3D in its place and without an effect on it (only3d.h's case), as most of the game's screens */
+            desc[KD_HOFS3D] = 0;
+            desc[KD_BLEND] &= ~(3u << 16 | (s & 4 ? 0x20u : 0x21u));
+            desc[KD_BLEND] |= (s & 8 ? 1u : 0u) << 16;
         }
         job.columns = W;
         if (!(desc[KD_FLAGS] & KDF_SPLIT) && khdays_gfx_records_need_3d(desc) && rnd(3) == 0) {
@@ -416,6 +422,10 @@ static void records(void)
                         ++by_place;
                     }
                     got = khdays_gfx_record_colour(desc, r, in3d ? p3 : 0u, in3d);
+                    if (khdays_gfx_only3d_can(desc) && khdays_gfx_record_only3d(r)) {
+                        CHECK(khdays_gfx_only3d_colour(desc, p3) == got);
+                        ++only3d;
+                    }
                     with_3d += r[0] >> 30 == 1u;
                     sprite_over += r[0] >> 30 == 1u && ((r[0] >> 23) & 0x7fu) != 0u; /* KR_OVER */
                 }
@@ -428,7 +438,7 @@ static void records(void)
         }
     }
     CHECK(wrong == 0);
-    CHECK(with_3d > compared / 20 && by_place > compared / 200 && sprite_over > 100); /* (the screens had what is compared) */
+    CHECK(with_3d > compared / 20 && by_place > compared / 200 && sprite_over > 100 && only3d > 1000); /* (the screens had what is compared) */
     fprintf(stderr, "records: %ld compared, %ld wrong, %ld with the 3D, %ld by place, %ld under a see-through sprite\n",
             compared, wrong, with_3d, by_place, sprite_over);
 }

@@ -47,7 +47,16 @@ void khdays_gfx_records_begin(const KhdaysRecordsJob *job);
 /* Composes DS row `row`; 0 when `take` had no room (the job is then of no use). */
 int khdays_gfx_records_row(const KhdaysRecordsJob *job, int row);
 
-/* For the tests: a record's colour with the 3D p3 there, and the composition's own at that place. */
+/* Where nothing but the 3D shows, over the backdrop (only3d.h), the card can finish the screen without its records:
+ * whether the description allows it, and whether a record (not of one place) is such a DS pixel's. */
+int khdays_gfx_only3d_can(const uint32_t *desc);
+int khdays_gfx_record_only3d(const uint32_t *record);
+/* What only3d.h needs of the description: KT_*, and whether the translucent 3D is laid over the backdrop. */
+uint32_t khdays_gfx_only3d_form(const uint32_t *desc);
+uint32_t khdays_gfx_only3d_blends(const uint32_t *desc);
+
+/* For the tests: a DS pixel's colour by only3d.h, a record's colour with the 3D p3 there, and the composition's own at that place. */
+uint32_t khdays_gfx_only3d_colour(const uint32_t *desc, uint32_t p3);
 uint32_t khdays_gfx_record_colour(const uint32_t *desc, const uint32_t *record, uint32_t p3, int in3d);
 uint32_t khdays_gfx_records_reference(const KhdaysRecordsJob *job, int x, int row, int fx, int fy, uint32_t p3);
 

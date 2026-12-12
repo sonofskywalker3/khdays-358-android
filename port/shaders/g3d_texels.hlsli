@@ -1,29 +1,16 @@
 // The DS's texture memory decoded as the shaders read it (g3d_vram.hlsli, shadow_mask.hlsl): a texel of any
 // format. The includer declares `vram` (the texture slots, 512 KB, then the palette slots, 96 KB), read by
-// its bytes; or, with VRAM_TEXTURE defined, `vram_texels`: the same words as an RGBA8 texture VRAM_TEXTURE wide,
-// a byte a channel (gpu_raster3d.c), which a weak card reads through its texture cache.
+// its bytes; or, with G3D_PLAIN defined, `atlas`: the textures already decoded (gpu/texture_atlas.h).
 
 #define TEX_PAL 0x80000u
 
 // ---- VRAM (texdecode.h) ----
 
-uint vram_word(uint address)
-{
-#if defined(VRAM_TEXTURE)
-    const uint word = address >> 2;
-    // (each channel a whole 255th: exact)
-    const uint4 bytes = (uint4)(vram_texels.Load(int3((int)(word % VRAM_TEXTURE), (int)(word / VRAM_TEXTURE), 0)) *
-                                    255.0f + 0.5f);
-    return bytes.x | (bytes.y << 8) | (bytes.z << 16) | (bytes.w << 24);
-#else
-    return vram.Load(address & ~3u);
-#endif
-}
-
+#if !defined(G3D_PLAIN)
 uint tex8(uint address)
 {
     address &= 0x7ffffu;
-    return (vram_word(address) >> ((address & 3u) * 8u)) & 0xffu;
+    return (vram.Load(address & ~3u) >> ((address & 3u) * 8u)) & 0xffu;
 }
 
 uint tex16(uint address)
@@ -35,8 +22,9 @@ uint tex16(uint address)
 uint pal16(uint address)
 {
     address = TEX_PAL + address % 0x18000u;
-    return (vram_word(address) >> ((address & 2u) * 8u)) & 0xffffu;
+    return (vram.Load(address & ~3u) >> ((address & 2u) * 8u)) & 0xffffu;
 }
+#endif
 
 int wrap(int c, int size, uint repeat, uint flip)
 {
@@ -50,6 +38,17 @@ int wrap(int c, int size, uint repeat, uint flip)
     return c & (size - 1);
 }
 
+#if defined(G3D_PLAIN)
+// A texel of the texture decoded at `place` (khdays_atlas_place): its 5 bits a channel, and alpha, in the upper
+// bits of each byte, repeated in the lower ones.
+uint4 atlas_texel(uint param, uint place, int s, int t)
+{
+    s = wrap(s, 8 << ((param >> 20) & 7u), (param >> 16) & 1u, (param >> 18) & 1u);
+    t = wrap(t, 8 << ((param >> 23) & 7u), (param >> 17) & 1u, (param >> 19) & 1u);
+    // (each channel a whole 255th: exact)
+    return (uint4)(atlas.Load(int3((int)(place & 255u) * 8 + s, (int)((place >> 8) & 255u) * 8 + t, 0)) * 255.0f + 0.5f);
+}
+#else
 // A texel: RGB 5 bits each in bits 0-14, alpha 0-31 in bits 16-20.
 uint texel(uint param, uint pltt, int s, int t)
 {
@@ -119,3 +118,4 @@ uint texel(uint param, uint pltt, int s, int t)
     }
     return (pal16(pal + index * 2u) & 0x7fffu) | (31u << 16);
 }
+#endif

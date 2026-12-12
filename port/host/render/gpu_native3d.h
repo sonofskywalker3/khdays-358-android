@@ -22,7 +22,7 @@ typedef struct KhdaysNative3dFrame {
     uint32_t smooth; /* raster3d's: bit 0 texture smoothing, bit 1 screen space stretched */
     uint32_t fine;   /* colours in 8 bits a channel */
     uint32_t toon[16];
-    SDL_GPUTexture *vram_texels; /* the texture memory's words as a texture (native3d_plain.hlsl), or NULL */
+    SDL_GPUTexture *atlas; /* the decoded textures (gpu/texture_atlas.h, begun for this list), or NULL */
 } KhdaysNative3dFrame;
 
 /* Keeps the targets of a second size aside (1) while the 3D is drawn at two sizes a frame (the HUD apart,
@@ -40,6 +40,10 @@ int khdays_native3d_count(const struct KhdaysG3dList *list, int32_t hidden, uint
  * pipelines and targets they need. Returns 0 (with the reason in SDL_GetError) when it cannot. */
 int khdays_native3d_prepare(const struct KhdaysG3dList *list, int count, int32_t hidden,
                             const KhdaysNative3dFrame *frame, uint32_t *corner_bytes);
+
+/* Where the decoded texture a prepared polygon is drawn with is (khdays_atlas_place), 0 when it is drawn without:
+ * the caller gives it to the card as the polygon's `shadow`, which only a shadow's polygon has another use for. */
+uint32_t khdays_native3d_place(int polygon);
 
 /* Whether the prepared polygons have clip volumes among them: the native 3D lays the coat's inside, and
  * raster3d.hlsl drawing the rest of the list does not lay it again (its `resume`, bit 1). */

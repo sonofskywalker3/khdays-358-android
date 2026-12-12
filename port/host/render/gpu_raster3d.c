@@ -6,6 +6,7 @@
 #include "gpu_raster3d.h"
 #include "gpu_hd.h"
 #include "../../gfx/character_shadow.h"
+#include "../../gpu/texture_atlas.h"
 #include "generated/shadow_mask_cs.h"
 #include "generated/shadow_blur_cs.h"
 #include "gpu_native3d.h"
@@ -17,6 +18,7 @@
 #include "generated/raster3d_cs.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -94,11 +96,18 @@ static SDL_GPUTransferBuffer *upload;
 static uint32_t upload_size;
 static uint32_t vram_version[VRAM_PAGES]; /* the change counts of the card's copy */
 static int vram_valid;
-/* The same memory as a texture of its words (RGBA8, a byte a channel: every card samples it, R32_UINT not), for the native 3D's plain polygons (native3d_plain.hlsl): each page a
- * few whole rows. NULL: not made, they are drawn as the others. */
-#define VRAM_TEXELS_W 512u /* native3d.hlsl VRAM_TEXTURE */
-#define VRAM_PAGE_ROWS (KHDAYS_FRAME_VRAM_PAGE / (VRAM_TEXELS_W * 4u))
-static SDL_GPUTexture *vram_texels;
+/* The textures decoded, for the native 3D's plain polygons (native3d_plain.hlsl). NULL: not made, they are drawn as
+ * the others. In the upload, a texture's rows are ATLAS_PITCH texels at least and it starts at a multiple of
+ * ATLAS_ALIGN bytes: what Direct3D 12 copies as they are. */
+static SDL_GPUTexture *atlas;
+#define ATLAS_PITCH 64
+#define ATLAS_ALIGN 512u
+
+static uint32_t atlas_rect_bytes(const KhdaysAtlasRect *r)
+{
+    const uint32_t bytes = (uint32_t)SDL_max(r->w, ATLAS_PITCH) * (uint32_t)r->h * 4u;
+    return (bytes + ATLAS_ALIGN - 1u) & ~(ATLAS_ALIGN - 1u);
+}
 static SDL_GPUTexture *make_target(SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, int w, int h);
 static SDL_GPUTexture *color3d, *attr3d, *screen;
 static SDL_GPUTextureUsageFlags target_usage;
@@ -294,8 +303,9 @@ int khdays_raster3d_open(SDL_GPUDevice *d)
                 SDL_GetError());
     }
     if (native_ready) {
-        vram_texels = make_target(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
-                                  (int)VRAM_TEXELS_W, (int)(VRAM_PAGES * VRAM_PAGE_ROWS));
+        atlas = make_target(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, KHDAYS_ATLAS_W,
+                            KHDAYS_ATLAS_H);
+        khdays_atlas_forget();
     }
     /* KHDAYS_3D=compute: raster3d.hlsl draws all the 3D, as before the native renderer */
     native = native_ready && (SDL_getenv("KHDAYS_3D") == NULL || SDL_strcmp(SDL_getenv("KHDAYS_3D"), "compute") != 0);
@@ -399,9 +409,10 @@ void khdays_raster3d_close(void)
         SDL_ReleaseGPUBuffer(device, tiles);
     if (vram != NULL)
         SDL_ReleaseGPUBuffer(device, vram);
-    if (vram_texels != NULL)
-        SDL_ReleaseGPUTexture(device, vram_texels);
-    vram_texels = NULL;
+    if (atlas != NULL)
+        SDL_ReleaseGPUTexture(device, atlas);
+    atlas = NULL;
+    khdays_atlas_close();
     if (records != NULL)
         SDL_ReleaseGPUBuffer(device, records);
     if (sequences != NULL)
@@ -1274,7 +1285,9 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
         compose_too ? (uint32_t)(record_columns * KHDAYS_FRAME_H) * (uint32_t)sizeof(KhdaysGpu2dComposition) : 0;
     const uint8_t *io3d = p->io3d;
     uint32_t entries = 0, tile_bytes, size, at, corner_bytes = 0;
-    int changed[VRAM_PAGES], nchanged = 0, drawn_natively = 0, rest;
+    int changed[VRAM_PAGES], nchanged = 0, drawn_natively = 0, rest, ndecoded = 0;
+    const KhdaysAtlasRect *decoded = NULL;
+    uint32_t decoded_bytes = 0;
     KhdaysNative3dFrame frame;
     SDL_GPUCommandBuffer *cmd;
     uint8_t *mapped;
@@ -1333,7 +1346,6 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
     frame.clear_depth = io32(io3d, 0x54);
     frame.smooth = (uint32_t)(texture_smoothing != 0) | (stretched ? 2u : 0u);
     frame.fine = (uint32_t)fine;
-    frame.vram_texels = vram_texels;
     for (int i = 0; i < 16; ++i) {
         frame.toon[i] = io32(io3d, 0x80 + 4u * (unsigned)i);
     }
@@ -1343,6 +1355,8 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
         frame.disp3dcnt &= ~0x4000u;
     }
     if (native) {
+        const KhdaysAtlasSource memory = {p->tex, p->texpal, p->tex_version, p->texpal_version};
+        frame.atlas = atlas != NULL && khdays_atlas_begin(&memory) ? atlas : NULL;
         drawn_natively = khdays_native3d_count(list, hidden_flags(), p->disp3dcnt);
         if (!khdays_native3d_prepare(list, drawn_natively, hidden_flags(), &frame, &corner_bytes)) {
             fprintf(stderr, "host: the card's rasterizer cannot draw the 3D (%s): raster3d.hlsl draws it\n",
@@ -1352,6 +1366,13 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
             drawn_natively = 0;
             corner_bytes = 0;
         }
+    }
+    if (native && frame.atlas != NULL) {
+        decoded = khdays_atlas_changed(&ndecoded);
+        for (int i = 0; i < ndecoded; ++i) {
+            decoded_bytes += atlas_rect_bytes(&decoded[i]);
+        }
+        decoded_bytes += ndecoded > 0 ? ATLAS_ALIGN : 0u; /* to the first one's start */
     }
     rest = !native || drawn_natively < list->npolys;
     if (rest) {
@@ -1381,7 +1402,7 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
     vram_valid = 1;
     const uint32_t sequence_bytes = (uint32_t)sizeof(p->sequence3d_images);
     size = poly_bytes + vert_bytes + tile_bytes + record_bytes + sequence_bytes + corner_bytes +
-           (uint32_t)nchanged * KHDAYS_FRAME_VRAM_PAGE;
+           (uint32_t)nchanged * KHDAYS_FRAME_VRAM_PAGE + decoded_bytes;
     if (size > upload_size) {
         SDL_GPUTransferBufferCreateInfo info;
         if (upload != NULL) {
@@ -1404,6 +1425,12 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
     }
     at = 0;
     memcpy(mapped + at, list->polys, poly_bytes);
+    for (int i = 0; native && i < drawn_natively; ++i) {
+        const uint32_t place = khdays_native3d_place(i);
+        if (place != 0u) {
+            memcpy(mapped + at + (size_t)i * sizeof(KhdaysG3dPolygon) + offsetof(KhdaysG3dPolygon, shadow), &place, 4);
+        }
+    }
     at += poly_bytes;
     memcpy(mapped + at, vertices, vert_bytes);
     at += vert_bytes;
@@ -1425,6 +1452,15 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
         const uint8_t *page = n < TEX_PAGES ? p->tex + (size_t)n * KHDAYS_FRAME_VRAM_PAGE
                                             : p->texpal + (size_t)(n - TEX_PAGES) * KHDAYS_FRAME_VRAM_PAGE;
         memcpy(mapped + at + (uint32_t)k * KHDAYS_FRAME_VRAM_PAGE, page, KHDAYS_FRAME_VRAM_PAGE);
+    }
+    at = (at + (uint32_t)nchanged * KHDAYS_FRAME_VRAM_PAGE + ATLAS_ALIGN - 1u) & ~(ATLAS_ALIGN - 1u);
+    for (int i = 0; i < ndecoded; at += atlas_rect_bytes(&decoded[i]), ++i) {
+        const KhdaysAtlasRect *const r = &decoded[i];
+        const uint32_t *const texels = khdays_atlas_texels() + (size_t)r->y * KHDAYS_ATLAS_W + (size_t)r->x;
+        for (int row = 0; row < r->h; ++row) {
+            memcpy(mapped + at + (size_t)row * (size_t)SDL_max(r->w, ATLAS_PITCH) * 4u,
+                   texels + (size_t)row * KHDAYS_ATLAS_W, (size_t)r->w * 4u);
+        }
     }
     SDL_UnmapGPUTransferBuffer(device, upload);
 
@@ -1469,28 +1505,28 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
             dst.size = KHDAYS_FRAME_VRAM_PAGE;
             SDL_UploadToGPUBuffer(copy, &src, &dst, false);
         }
-        for (int k = 0, run; vram_texels != NULL && k < nchanged; k += run) {
-            /* ... and into its texture, the pages that follow each other at once */
+        at = (at + (uint32_t)nchanged * KHDAYS_FRAME_VRAM_PAGE + ATLAS_ALIGN - 1u) & ~(ATLAS_ALIGN - 1u);
+        for (int i = 0; i < ndecoded; at += atlas_rect_bytes(&decoded[i]), ++i) {
+            /* the textures decoded for this list (in place: what is drawn already had the others) */
             SDL_GPUTextureTransferInfo from;
             SDL_GPUTextureRegion to;
-            run = 1;
-            while (k + run < nchanged && changed[k + run] == changed[k] + run) {
-                ++run;
-            }
             SDL_zero(from);
             SDL_zero(to);
             from.transfer_buffer = upload;
-            from.offset = at + (uint32_t)k * KHDAYS_FRAME_VRAM_PAGE;
-            from.pixels_per_row = VRAM_TEXELS_W;
-            from.rows_per_layer = (uint32_t)run * VRAM_PAGE_ROWS;
-            to.texture = vram_texels;
-            to.y = (uint32_t)changed[k] * VRAM_PAGE_ROWS;
-            to.w = VRAM_TEXELS_W;
-            to.h = (uint32_t)run * VRAM_PAGE_ROWS;
+            from.offset = at;
+            from.pixels_per_row = (uint32_t)SDL_max(decoded[i].w, ATLAS_PITCH);
+            from.rows_per_layer = (uint32_t)decoded[i].h;
+            to.texture = atlas;
+            to.x = (uint32_t)decoded[i].x;
+            to.y = (uint32_t)decoded[i].y;
+            to.w = (uint32_t)decoded[i].w;
+            to.h = (uint32_t)decoded[i].h;
             to.d = 1;
             SDL_UploadToGPUTexture(copy, &from, &to, false);
         }
-        at += (uint32_t)nchanged * KHDAYS_FRAME_VRAM_PAGE;
+        if (frame.atlas != NULL) {
+            khdays_atlas_taken();
+        }
         SDL_EndGPUCopyPass(copy);
     }
     time_step(&cmd, "upload");
@@ -1500,6 +1536,7 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
         khdays_native3d_draw(&cmd, &frame, polys, verts, vram, khdays_gpu_hd_buffer(), shadow_soft, color3d, attr3d);
         if (cmd == NULL) {
             vram_valid = 0;
+            khdays_atlas_forget();
             return 0;
         }
     }

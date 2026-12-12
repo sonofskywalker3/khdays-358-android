@@ -23,6 +23,7 @@
 #include "generated/compose2d_sparse_wide_cs.h"
 #endif
 #include "generated/layers2d_cs.h"
+#include "generated/only3d_cs.h"
 #include "generated/onescreen_cs.h"
 #include "generated/onescreen_plain_cs.h"
 #include "generated/records2d_cs.h"
@@ -30,6 +31,9 @@
 #include "generated/spread2d_cs.h"
 #include "../../gfx/spread2d.h"
 #include "../../gfx/onescreen.h"
+#define KD_FN static inline
+typedef uint32_t uint;
+#include "../../gfx/only3d.h"
 #include "../screens/game_pause.h"
 
 #include <stdio.h>
@@ -324,6 +328,7 @@ static uint32_t upload_size;
 /* The one-screen picture: its shader, its shapes and keys (each buffer grows to the most any frame
  * needed), and the picture. */
 static SDL_GPUComputePipeline *onescreen;
+static SDL_GPUComputePipeline *only3d; /* where nothing but the 3D shows (draw_only3d), or NULL */
 static SDL_GPUComputePipeline *onescreen_plain; /* its part for the texels no shape reaches (Vulkan), or NULL */
 static SDL_GPUBuffer *shape_buffer, *key_buffer, *piece_buffer;
 static uint32_t shape_buffer_bytes, key_buffer_bytes, piece_buffer_bytes;
@@ -994,6 +999,8 @@ int khdays_gfx_render_open(SDL_GPUDevice *d)
                           ? make_pipeline_of(NULL, 0, onescreen_plain_cs_spirv, onescreen_plain_cs_spirv_size, NULL, 1,
                                              ONESCREEN_PLAIN_CS_ENTRY, 4, 8)
                           : NULL; /* (without it the whole shader draws those texels, with no shapes) */
+    only3d = make_pipeline_of(only3d_cs_dxil, only3d_cs_dxil_size, only3d_cs_spirv, only3d_cs_spirv_size, only3d_cs_msl,
+                              only3d_cs_msl_size, ONLY3D_CS_ENTRY, 0, 2); /* (without it the others draw its parts) */
     /* without it the screen blends show the DS's bank, as before */
     capturer = make_pipeline_of(capture_cs_dxil, capture_cs_dxil_size, capture_cs_spirv, capture_cs_spirv_size,
                                 capture_cs_msl, capture_cs_msl_size, CAPTURE_CS_ENTRY, 0, 3);
@@ -1201,6 +1208,10 @@ void khdays_gfx_render_close(void)
     picture_w = picture_h = picture_columns = 0;
     if (onescreen != NULL)
         SDL_ReleaseGPUComputePipeline(device, onescreen);
+    if (only3d != NULL) {
+        SDL_ReleaseGPUComputePipeline(device, only3d);
+        only3d = NULL;
+    }
     if (onescreen_plain != NULL) {
         SDL_ReleaseGPUComputePipeline(device, onescreen_plain);
         onescreen_plain = NULL;
@@ -2316,6 +2327,116 @@ static int cpu_buffers(int e, uint32_t bytes, int with_records)
     return cpu_upload[e] != NULL && (!with_records || ensure_buffer(&cpu_records[e], &cpu_records_bytes[e], bytes));
 }
 
+/* Where nothing but the 3D shows (gfx/only3d.h), shaders/only3d.hlsl draws in the place of records2d.hlsl and
+ * onescreen.hlsl: its constant buffer, register for register, and its pipeline (NULL: those draw everything). */
+typedef struct Only3dParams {
+    uint32_t origin_x, origin_y, end_x, end_y, offset_x, shrink, form, fine;
+    uint32_t blends, under, master, unused;
+} Only3dParams;
+
+/* Whether the 3D's own texel is all there is to read at each of the picture's: no edge marking or fog to finish it
+ * with, none of it drawn apart, whole texels of the picture to one of it, none of them mixed. */
+static int only3d_reads(uint32_t disp3dcnt, uint32_t hud3d, uint32_t scale, uint32_t scale3d, uint32_t smooth)
+{
+    return only3d != NULL && !gpu_skip("only3d") && (disp3dcnt & 0xa0u) == 0u && hud3d == 0u && scale3d != 0u &&
+           scale % scale3d == 0u && (scale == scale3d || smooth == 0u);
+}
+
+/* Draws the `count` parts (texels, from multiples of 8) into `to`, a new one when `cycle`. */
+static void draw_only3d(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *to, bool cycle, SDL_GPUTexture *color3d,
+                        Only3dParams *op, int (*parts)[4], int count)
+{
+    SDL_GPUStorageTextureReadWriteBinding io[2];
+    SDL_GPUComputePass *pass;
+    if (count == 0) {
+        return;
+    }
+    SDL_zeroa(io);
+    io[0].texture = to;
+    io[0].cycle = cycle;
+    io[1].texture = color3d; /* read only */
+    pass = SDL_BeginGPUComputePass(cmd, io, 2, NULL, 0);
+    SDL_BindGPUComputePipeline(pass, only3d);
+    for (int k = 0; k < count; ++k) {
+        op->origin_x = (uint32_t)parts[k][0];
+        op->origin_y = (uint32_t)parts[k][1];
+        op->end_x = (uint32_t)parts[k][2];
+        op->end_y = (uint32_t)parts[k][3];
+        SDL_PushGPUComputeUniformData(cmd, 0, op, sizeof(*op));
+        SDL_DispatchGPUCompute(pass, (op->end_x - op->origin_x + 7u) / 8u, (op->end_y - op->origin_y + 7u) / 8u, 1);
+    }
+    SDL_EndGPUComputePass(pass);
+}
+
+/* An engine's parts told apart when its records were made: [0] records2d.hlsl's, [1] where nothing but the 3D shows,
+ * DS pixels; `ok` 0: not told apart, records2d.hlsl draws the parts as they are. */
+#define SORTED_PARTS 96
+#define SORTED_TILE 8 /* DS pixels: whole dispatch groups at any scale */
+static struct {
+    int ok, count[2], part[2][SORTED_PARTS][4];
+    int tiles[2]; /* (KHDAYS_PERF's) */
+} sorted[2];
+
+static void sort_parts(int e, const uint32_t *records, int columns, int (*parts)[4], int part_count)
+{
+    static uint8_t kind[KHDAYS_FRAME_H / SORTED_TILE][KHDAYS_GPU2D_MAX_COLUMNS / SORTED_TILE + 1]; /* 0: in no part */
+    const int across = (columns + SORTED_TILE - 1) / SORTED_TILE, down = KHDAYS_FRAME_H / SORTED_TILE;
+    SDL_zero(sorted[e]);
+    if (across > (int)SDL_arraysize(kind[0])) {
+        return;
+    }
+    SDL_zeroa(kind);
+    for (int k = 0; k < part_count; ++k) {
+        const int x1 = SDL_min(parts[k][2], columns), y1 = SDL_min(parts[k][3], KHDAYS_FRAME_H);
+        if (parts[k][0] % SORTED_TILE != 0 || parts[k][1] % SORTED_TILE != 0 ||
+            (x1 % SORTED_TILE != 0 && x1 != columns) || y1 % SORTED_TILE != 0) {
+            return;
+        }
+        for (int y = parts[k][1]; y < y1; y += SORTED_TILE) {
+            for (int x = parts[k][0]; x < x1; x += SORTED_TILE) {
+                int only = 1;
+                for (int row = y; row < y + SORTED_TILE && only; ++row) {
+                    for (int at = x; at < SDL_min(x + SORTED_TILE, columns) && only; ++at) {
+                        only = khdays_gfx_record_only3d(records + (size_t)(row * columns + at) * KHDAYS_RECORD_WORDS);
+                    }
+                }
+                kind[y / SORTED_TILE][x / SORTED_TILE] = (uint8_t)(1 + only);
+            }
+        }
+    }
+    for (int ty = 0; ty < down; ++ty) {
+        for (int tx = 0, end; tx < across; tx = end) {
+            const int set = kind[ty][tx] - 1;
+            int joined = 0;
+            for (end = tx + 1; end < across && kind[ty][end] == kind[ty][tx]; ++end) {
+            }
+            if (set < 0) {
+                continue;
+            }
+            sorted[e].tiles[set] += end - tx;
+            for (int k = 0; k < sorted[e].count[set] && !joined; ++k) {
+                int *const r = sorted[e].part[set][k];
+                if (r[3] == ty * SORTED_TILE && r[0] == tx * SORTED_TILE && r[2] == SDL_min(end * SORTED_TILE, columns)) {
+                    r[3] += SORTED_TILE; /* the part above, as wide: grown down */
+                    joined = 1;
+                }
+            }
+            if (!joined) {
+                int *const r = sorted[e].part[set][sorted[e].count[set]];
+                if (sorted[e].count[set] == SORTED_PARTS) {
+                    return;
+                }
+                ++sorted[e].count[set];
+                r[0] = tx * SORTED_TILE;
+                r[1] = ty * SORTED_TILE;
+                r[2] = SDL_min(end * SORTED_TILE, columns);
+                r[3] = (ty + 1) * SORTED_TILE;
+            }
+        }
+    }
+    sorted[e].ok = 1;
+}
+
 static void cpu_close(void)
 {
     khdays_cpu_2d_close();
@@ -2541,6 +2662,12 @@ static int cpu_screen(SDL_GPUCommandBuffer *cmd, const KhdaysFramePackage *p, in
             }
             SDL_EndGPUCopyPass(copy);
         }
+        if (with3d) {
+            sorted[e].ok = 0;
+            if (khdays_gfx_only3d_can(d)) {
+                sort_parts(e, made, screen_columns[e], parts, part_count);
+            }
+        }
         cpu_kept[e].ok = 1;
         cpu_shown[e] = with3d ? NULL : screen[e];
         cpu_kept[e].stale = sent_changed[e] = 0;
@@ -2550,6 +2677,10 @@ static int cpu_screen(SDL_GPUCommandBuffer *cmd, const KhdaysFramePackage *p, in
         SDL_GPUStorageTextureReadWriteBinding rio[5];
         SDL_GPUComputePass *pass;
         Records2dParams rp;
+        const int apart =
+            sorted[e].ok && only3d_reads(cp->disp3dcnt, cp->hud3d, cp->scale, cp->scale3d, cp->smooth3d);
+        int(*const mixed)[4] = apart ? sorted[e].part[0] : parts;
+        const int mixed_count = apart ? sorted[e].count[0] : part_count;
         SDL_zeroa(rio);
         rio[0] = io[2];
         rio[0].cycle = true;
@@ -2570,16 +2701,35 @@ static int cpu_screen(SDL_GPUCommandBuffer *cmd, const KhdaysFramePackage *p, in
         SDL_BindGPUComputePipeline(pass, records_pipeline);
         SDL_BindGPUComputeStorageBuffers(pass, 0, &cpu_records[e], 1);
         compose_params(cmd, cp);
-        for (int k = 0; k < part_count; ++k) {
-            rp.from_x = (uint32_t)parts[k][0];
-            rp.from_y = (uint32_t)parts[k][1];
-            rp.dots_w = (uint32_t)SDL_min(parts[k][2], screen_columns[e]);
-            rp.dots_h = (uint32_t)SDL_min(parts[k][3], KHDAYS_FRAME_H);
+        for (int k = 0; k < mixed_count; ++k) {
+            const int *const r = mixed[k];
+            rp.from_x = (uint32_t)r[0];
+            rp.from_y = (uint32_t)r[1];
+            rp.dots_w = (uint32_t)SDL_min(r[2], screen_columns[e]);
+            rp.dots_h = (uint32_t)SDL_min(r[3], KHDAYS_FRAME_H);
             SDL_PushGPUComputeUniformData(cmd, 1, &rp, sizeof(rp));
-            SDL_DispatchGPUCompute(pass, ((uint32_t)(parts[k][2] - parts[k][0]) * cp->scale + 7u) / 8u,
-                                   ((uint32_t)(parts[k][3] - parts[k][1]) * cp->scale + 7u) / 8u, 1);
+            SDL_DispatchGPUCompute(pass, ((uint32_t)(r[2] - r[0]) * cp->scale + 7u) / 8u,
+                                   ((uint32_t)(r[3] - r[1]) * cp->scale + 7u) / 8u, 1);
         }
         SDL_EndGPUComputePass(pass);
+        if (apart) {
+            static int texels[SORTED_PARTS][4];
+            Only3dParams op;
+            for (int k = 0; k < sorted[e].count[1]; ++k) {
+                for (int i = 0; i < 4; ++i) {
+                    texels[k][i] = sorted[e].part[1][k][i] * (int)cp->scale;
+                }
+            }
+            SDL_zero(op);
+            op.offset_x = cp->offset3d * cp->scale3d;
+            op.shrink = cp->scale / cp->scale3d;
+            op.form = khdays_gfx_only3d_form(d);
+            op.fine = (d[KD_FLAGS] & KDF_FINE) != 0u;
+            op.blends = khdays_gfx_only3d_blends(d);
+            op.under = d[KD_BACKDROP];
+            op.master = d[KD_MASTER];
+            draw_only3d(cmd, io[2].texture, false, io[0].texture, &op, texels, sorted[e].count[1]);
+        }
     }
     {
         /* KHDAYS_PERF: what it took, every 300 pictures */
@@ -2591,8 +2741,11 @@ static int cpu_screen(SDL_GPUCommandBuffer *cmd, const KhdaysFramePackage *p, in
         reused[e] += again;
         ms[e] += again ? 0.0f : khdays_cpu_2d_ms();
         if (asked && ++pictures[e] == 300) {
-            fprintf(stderr, "host: engine %c's 2D composed on the CPU: %.2f ms each, %d of 300 used again\n",
-                    e == 0 ? 'A' : 'B', (double)(ms[e] / (float)SDL_max(300 - reused[e], 1)), reused[e]);
+            fprintf(stderr,
+                    "host: engine %c's 2D composed on the CPU: %.2f ms each, %d of 300 used again; the last: %d tiles of "
+                    "8 x 8 with 2D in %d parts, %d with the 3D alone in %d\n",
+                    e == 0 ? 'A' : 'B', (double)(ms[e] / (float)SDL_max(300 - reused[e], 1)), reused[e],
+                    sorted[e].tiles[0], sorted[e].count[0], sorted[e].tiles[1], sorted[e].count[1]);
             pictures[e] = reused[e] = 0;
             ms[e] = 0.0f;
         }
@@ -3663,11 +3816,12 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
         io[5].texture = backdrop; /* read only */
         io[6].texture = hud ? hud_color : dummy_hud[0];
         io[7].texture = hud ? hud_attr : dummy_hud[1];
+        static OneCovers covers;
+        int bare = 0;
         pass = SDL_BeginGPUComputePass(cmd, io, 8, NULL, 0);
         if (!gpu_skip("one")) {
             /* the texels a shape can reach, then the rest without the shapes (one_covers): no texel twice.
              * KHDAYS_GPU_SKIP=tiles draws the picture in one piece, to measure */
-            static OneCovers covers;
             const uint32_t shape_count = op.shape_count;
             one_covers(one, scale, (int)op.width, (int)op.height, &covers);
             if (covers.count[0] < 0 || !partial_2d || reference || gpu_skip("tiles")) {
@@ -3678,7 +3832,12 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
                 covers.rect[0][0][3] = (int)op.height;
                 covers.reach[0][0] = ~(uint64_t)0;
             }
-            for (int set = 0; set < 2; ++set) {
+            /* the rest where only the 3D is (no picture behind it, no brightness by halves): a pass of its own, below */
+            bare = raster && backdrop == no_backdrop && !one->hide3d_all && one->rule != (int)KOB_HALVES &&
+                           only3d_reads(op.disp3dcnt, op.hud3d, op.scale, op.scale3d, op.smooth3d)
+                       ? covers.count[1]
+                       : 0;
+            for (int set = 0; set < (bare > 0 ? 1 : 2); ++set) {
                 if (covers.count[set] == 0) {
                     continue;
                 }
@@ -3697,6 +3856,27 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
             }
         }
         SDL_EndGPUComputePass(pass);
+        if (bare > 0) {
+            /* ko_pixel's brightness where no shape is: the rule's screen's */
+            const uint32_t high = op.masters & 0xffffu, low = op.masters >> 16;
+            const uint32_t master = op.rule == KOB_UPPER   ? high
+                                    : op.rule == KOB_LOWER ? low
+                                    : op.rule == KOB_OWN   ? 0u
+                                    : (low >> 14 & 3u) == 2u ? low
+                                                             : high;
+            Only3dParams tp;
+            for (int k = 0; k < bare; ++k) {
+                covers.rect[1][k][2] = SDL_min(covers.rect[1][k][2], (int)op.width);
+                covers.rect[1][k][3] = SDL_min(covers.rect[1][k][3], (int)op.height);
+            }
+            SDL_zero(tp);
+            tp.shrink = op.scale / op.scale3d;
+            tp.form = KT_PICTURE;
+            tp.fine = op.fine;
+            tp.under = op.backdrop;
+            tp.master = (master & 0xc000u) | SDL_min(master & 31u, 16u);
+            draw_only3d(cmd, picture, false, color3d, &tp, covers.rect[1], bare);
+        }
         gpu_split(device, &cmd, "one");
     }
     if (blend) {

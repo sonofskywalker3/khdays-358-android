@@ -13,6 +13,7 @@
 #include "../../gfx/character_shadow.h"
 #include "../../gfx/g3d.h"
 #include "../../runtime/display/frame_package.h"
+#include "../../gpu/texture_atlas.h"
 #include "generated/native3d_clip_end_cs.h"
 #include "generated/native3d_clip_inside_ps.h"
 #include "generated/native3d_clip_ps.h"
@@ -20,6 +21,7 @@
 #include "generated/native3d_pack_cs.h"
 #include "generated/native3d_pack_image_cs.h"
 #include "generated/native3d_plain_ps.h"
+#include "generated/native3d_solid_ps.h"
 #include "generated/native3d_ps.h"
 #include "generated/native3d_rear_ps.h"
 #include "generated/native3d_rear_vs.h"
@@ -65,12 +67,14 @@ enum {
 #define OUT_CLIPS 0x100u
 /* ... and with `z`, the depth the rasterizer interpolates (native3d_z.hlsl): the Z buffer's, not "equal" */
 /* ... and with `owner`, the polygon of a model with a clip volume: it leaves its mark in the flags (polygon_targets) */
-/* ... and with `plain`, a polygon native3d_plain.hlsl can draw (plain_polygon) */
+/* ... and with `plain`, a polygon native3d_plain.hlsl can draw (plain_polygon): 1, or PLAIN_SOLID for
+ * native3d_solid.hlsl (solid_polygon) */
+#define PLAIN_SOLID 3
 #define KEY(depth, write, stencil, blending, outputs, z, owner, plain)                                                 \
     ((depth) | (write) << 2 | (stencil) << 3 | (blending) << 6 | (outputs) << 7 | (z) << 11 | (owner) << 12 |          \
      (plain) << 13)
-#define KEY_PLAIN (1 << 13)
-#define KEYS (128 * OUTPUTS * 2 * 2 * 2)
+#define KEY_PLAIN (PLAIN_SOLID << 13)
+#define KEYS (128 * OUTPUTS * 2 * 2 * 4)
 /* Draws over the whole target: the shadow masks' bit cleared (a run of masks starts), or the
  * translucent bit (the first selection marker blends over the world's pixels whatever their ID). */
 #define CLEAR_MASKS (-1)
@@ -97,8 +101,8 @@ static const SDL_GPUTextureFormat clip_formats[CLIP_TARGETS] = {SDL_GPU_TEXTUREF
 
 static SDL_GPUDevice *device;
 static SDL_GPUShader *polygon_vs, *polygon_ps, *polygon_ps_z, *rear_vs, *rear_ps;
-static SDL_GPUShader *polygon_ps_plain; /* NULL: not made, polygon_ps_z draws its polygons */
-static SDL_GPUSampler *nearest;         /* bound with the texture memory's texture, which is read with Load */
+static SDL_GPUShader *polygon_ps_plain, *polygon_ps_solid; /* NULL: not made, polygon_ps_z draws their polygons */
+static SDL_GPUSampler *nearest;         /* bound with the decoded textures, which are read with Load */
 static SDL_GPUShader *clip_vs, *clip_ps, *inside_ps;
 /* the clip volumes' pipelines: their nearest depth and their count (clip_pipeline), the coat's inside before the
  * polygons (by the DS's blending and the targets written), and after the pack where no polygon drew a surface */
@@ -139,9 +143,13 @@ static int draw_count, draw_room;
  * polygon's own and ends no run: the opaque pixels of all still come first. */
 typedef struct RunPolygon {
     int index, plain;
+    int whole; /* it makes no translucent pixel after all: its second draw is left out */
 } RunPolygon;
 static RunPolygon *run;
 static int run_count, run_room;
+/* where each polygon's decoded texture is (gpu/texture_atlas.h), 0: not drawn with it */
+static uint32_t *places;
+static int places_room;
 static int run_opaque_key, run_translucent_key;
 static uint8_t run_opaque_reference, run_translucent_reference;
 
@@ -336,7 +344,7 @@ static SDL_GPUGraphicsPipeline *polygon_pipeline(int key)
     if (pipelines[key] == NULL) {
         const int compare = key & 3, write = (key >> 2) & 1, rules = (key >> 3) & 7, blending = (key >> 6) & 1;
         const int out = (key >> 7) & (OUTPUTS - 1), z = (key >> 11) & 1, owner = (key >> 12) & 1;
-        const int plain = (key >> 13) & 1;
+        const int plain = (key >> 13) & PLAIN_SOLID;
         SDL_GPUColorTargetDescription t[TARGETS];
         SDL_GPUStencilOpState s;
         Uint8 compare_mask = 0xff, write_mask = 0x7f;
@@ -377,7 +385,12 @@ static SDL_GPUGraphicsPipeline *polygon_pipeline(int key)
             blend(&t[0], SDL_GPU_BLENDFACTOR_SRC_ALPHA, SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_GPU_BLENDFACTOR_ZERO,
                   SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDOP_ADD);
         }
-        pipelines[key] = make_graphics(polygon_vs, plain ? polygon_ps_plain : z ? polygon_ps_z : polygon_ps, t,
+        pipelines[key] = make_graphics(polygon_vs,
+                                       plain == PLAIN_SOLID ? polygon_ps_solid
+                                       : plain              ? polygon_ps_plain
+                                       : z                  ? polygon_ps_z
+                                                            : polygon_ps,
+                                       t,
                                        depth_ops[compare], write, s, compare_mask, write_mask);
     }
     return pipelines[key];
@@ -650,7 +663,9 @@ void khdays_native3d_close(void)
         SDL_ReleaseGPUShader(device, polygon_ps_plain);
     if (nearest != NULL)
         SDL_ReleaseGPUSampler(device, nearest);
-    polygon_ps_plain = NULL;
+    if (polygon_ps_solid != NULL)
+        SDL_ReleaseGPUShader(device, polygon_ps_solid);
+    polygon_ps_plain = polygon_ps_solid = NULL;
     nearest = NULL;
     if (rear_vs != NULL)
         SDL_ReleaseGPUShader(device, rear_vs);
@@ -666,6 +681,9 @@ void khdays_native3d_close(void)
     SDL_free(corners);
     SDL_free(draws);
     SDL_free(run);
+    SDL_free(places);
+    places = NULL;
+    places_room = 0;
     corners = NULL;
     draws = NULL;
     run = NULL;
@@ -675,30 +693,39 @@ void khdays_native3d_close(void)
     device = NULL;
 }
 
-/* native3d_plain.hlsl's shader and the sampler its texture is bound with; NULL when either cannot be made.
- * KHDAYS_PLAIN_3D=0: not made, to measure or compare. */
-static SDL_GPUShader *make_plain(void)
+/* native3d_plain.hlsl's and native3d_solid.hlsl's shaders and the sampler their texture is bound with; without any
+ * of them, none. KHDAYS_PLAIN_3D=0: not made, to measure or compare. */
+static void make_plain(void)
 {
     const char *asked = SDL_getenv("KHDAYS_PLAIN_3D");
     SDL_GPUSamplerCreateInfo info;
-    SDL_GPUShader *made;
     if (asked != NULL && SDL_strcmp(asked, "0") == 0) {
-        return NULL;
+        return;
     }
     SDL_zero(info);
     info.min_filter = info.mag_filter = SDL_GPU_FILTER_NEAREST;
     info.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
     info.address_mode_u = info.address_mode_v = info.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     nearest = SDL_CreateGPUSampler(device, &info);
-    made = nearest == NULL ? NULL
-                           : make_shader_sampling(native3d_plain_ps_dxil, native3d_plain_ps_dxil_size,
-                                                  native3d_plain_ps_spirv, native3d_plain_ps_spirv_size,
-                                                  native3d_plain_ps_msl, native3d_plain_ps_msl_size,
-                                                  NATIVE3D_PLAIN_PS_ENTRY, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0, 0, 1);
-    if (made == NULL) {
-        fprintf(stderr, "host: the plain polygons' shader cannot be made (%s): drawn as the others\n", SDL_GetError());
+    if (nearest != NULL) {
+        polygon_ps_plain = make_shader_sampling(
+            native3d_plain_ps_dxil, native3d_plain_ps_dxil_size, native3d_plain_ps_spirv, native3d_plain_ps_spirv_size,
+            native3d_plain_ps_msl, native3d_plain_ps_msl_size, NATIVE3D_PLAIN_PS_ENTRY, SDL_GPU_SHADERSTAGE_FRAGMENT, 1,
+            0, 0, 1);
     }
-    return made;
+    if (polygon_ps_plain != NULL) {
+        polygon_ps_solid = make_shader_sampling(
+            native3d_solid_ps_dxil, native3d_solid_ps_dxil_size, native3d_solid_ps_spirv, native3d_solid_ps_spirv_size,
+            native3d_solid_ps_msl, native3d_solid_ps_msl_size, NATIVE3D_SOLID_PS_ENTRY, SDL_GPU_SHADERSTAGE_FRAGMENT, 1,
+            0, 0, 1);
+    }
+    if (polygon_ps_solid == NULL) {
+        fprintf(stderr, "host: the plain polygons' shaders cannot be made (%s): drawn as the others\n", SDL_GetError());
+        if (polygon_ps_plain != NULL) {
+            SDL_ReleaseGPUShader(device, polygon_ps_plain);
+        }
+        polygon_ps_plain = NULL;
+    }
 }
 
 int khdays_native3d_open(SDL_GPUDevice *d)
@@ -714,7 +741,7 @@ int khdays_native3d_open(SDL_GPUDevice *d)
         make_shader(native3d_z_ps_dxil, native3d_z_ps_dxil_size, native3d_z_ps_spirv, native3d_z_ps_spirv_size,
                     native3d_z_ps_msl, native3d_z_ps_msl_size, NATIVE3D_Z_PS_ENTRY, SDL_GPU_SHADERSTAGE_FRAGMENT,
                     CLIP_TARGETS, 5, 1);
-    polygon_ps_plain = make_plain();
+    make_plain();
     rear_vs = make_shader(native3d_rear_vs_dxil, native3d_rear_vs_dxil_size, native3d_rear_vs_spirv,
                           native3d_rear_vs_spirv_size, native3d_rear_vs_msl, native3d_rear_vs_msl_size,
                           NATIVE3D_REAR_VS_ENTRY, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0);
@@ -867,7 +894,8 @@ static int flush_run(const KhdaysG3dList *list)
         }
     }
     for (int k = 0; k < run_count; ++k) {
-        if (!add_polygon(&list->polys[run[k].index], run[k].index, PIXELS_TRANSLUCENT, run_translucent_key | run[k].plain,
+        if (!run[k].whole &&
+            !add_polygon(&list->polys[run[k].index], run[k].index, PIXELS_TRANSLUCENT, run_translucent_key | (run[k].plain ? 1 << 13 : 0),
                          run_translucent_reference, 0)) {
             return 0;
         }
@@ -876,7 +904,7 @@ static int flush_run(const KhdaysG3dList *list)
     return 1;
 }
 
-static int add_to_run(const KhdaysG3dList *list, int index, int plain, int opaque_key, uint8_t opaque_reference,
+static int add_to_run(const KhdaysG3dList *list, int index, int plain, int whole, int opaque_key, uint8_t opaque_reference,
                       int translucent_key, uint8_t translucent_reference)
 {
     if (run_count > 0 &&
@@ -896,6 +924,7 @@ static int add_to_run(const KhdaysG3dList *list, int index, int plain, int opaqu
         run_room = room;
     }
     run[run_count].index = index;
+    run[run_count].whole = whole;
     run[run_count++].plain = plain;
     run_opaque_key = opaque_key;
     run_opaque_reference = opaque_reference;
@@ -912,6 +941,16 @@ static int plain_polygon(const KhdaysG3dPolygon *p, int list_plain, int z)
            !(p->flags & KHDAYS_G3D_SHADOW_RECEIVER);
 }
 
+/* Whether a plain polygon makes nothing but opaque pixels (`alpha`: what its texture lets through, KHDAYS_ATLAS_*;
+ * whole without one): native3d_solid.hlsl can draw it. Its shadows and the alpha test at 31 leave some out. */
+static int solid_polygon(const KhdaysG3dPolygon *p, int alpha, const KhdaysNative3dFrame *frame)
+{
+    const uint32_t mode = (p->attr >> 4) & 3u;
+    return mode != 3u && ((p->attr >> 16) & 31u) == 31u && !(p->flags & KHDAYS_G3D_MOD) &&
+           (alpha == KHDAYS_ATLAS_WHOLE || mode == 1u) &&
+           ((frame->disp3dcnt & 4u) == 0u || (frame->alpha_ref & 31u) < 31u);
+}
+
 /* The draws of the first `count` polygons, by gpu3d.c plot's rules: which pixels a polygon may make
  * translucent (texture formats with alpha, its own alpha, a mod's vertex alpha, a replacement), its depth
  * test and writes, its stencil rules. */
@@ -925,6 +964,15 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, const Khd
     draw_count = 0;
     corner_count = 0;
     run_count = 0;
+    if (count > places_room) {
+        uint32_t *const grown = (uint32_t *)SDL_realloc(places, (size_t)count * 2u * sizeof(uint32_t));
+        if (grown == NULL) {
+            return 0;
+        }
+        places = grown;
+        places_room = count * 2;
+    }
+    memset(places, 0, (size_t)count * sizeof(uint32_t));
     /* the clip volumes' triangles, the corner buffer's first (khdays_native3d_draw's pass before the polygons);
      * the HUD's are no volume (raster3d.hlsl) */
     for (int i = 0; i < count; ++i) {
@@ -949,7 +997,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, const Khd
     }
     clip_corners = corner_count;
     /* no clip volumes, texture smoothing or edge marking */
-    list_plain = polygon_ps_plain != NULL && frame->vram_texels != NULL && clip_corners == 0 &&
+    list_plain = polygon_ps_plain != NULL && frame->atlas != NULL && clip_corners == 0 &&
                  (frame->smooth & 1u) == 0u && (disp3dcnt & 0x20u) == 0u;
     for (int i = 0; i < count; ++i) {
         const uint32_t attr = list->polys[i].attr;
@@ -969,12 +1017,9 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, const Khd
         const int write_opaque = !marker, write_translucent = !marker && (attr & 0x800u) != 0;
         /* the opaque polygon's ID only matters to shadows (not on their own ID): without them all one */
         const uint8_t opaque_reference = (uint8_t)(shadows ? id : 0u);
-        const int owner = (p->flags & KHDAYS_G3D_CLIP_OWNER) != 0, plain = plain_polygon(p, list_plain, z);
-        const int opaque_key = KEY(depth_test, write_opaque, STENCIL_OPAQUE, blending, out, z, owner, plain);
-        const int translucent_key =
-            KEY(depth_test, write_translucent, (p->flags & KHDAYS_G3D_MOD) ? STENCIL_ANY_ID : STENCIL_SAME_ID, blending,
-                out, z, owner, plain);
-        int ok;
+        const int owner = (p->flags & KHDAYS_G3D_CLIP_OWNER) != 0;
+        int plain = plain_polygon(p, list_plain, z), solid = 0, alpha_kind = KHDAYS_ATLAS_WHOLE, opaque_key,
+            translucent_key, ok;
         if (p->flags & (hidden | KHDAYS_G3D_CLIP)) {
             continue; /* drawn by no one (gpu_raster3d.c hidden_flags), or a clip volume's (above) */
         }
@@ -986,6 +1031,15 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, const Khd
             ++lines;
             continue;
         }
+        if (plain && textured) {
+            places[i] = khdays_atlas_place(p->tex, p->pltt, &alpha_kind);
+            plain = places[i] != 0u;
+        }
+        solid = plain && solid_polygon(p, alpha_kind, frame);
+        opaque_key = KEY(depth_test, write_opaque, STENCIL_OPAQUE, blending, out, z, owner, solid ? PLAIN_SOLID : plain);
+        translucent_key =
+            KEY(depth_test, write_translucent, (p->flags & KHDAYS_G3D_MOD) ? STENCIL_ANY_ID : STENCIL_SAME_ID, blending,
+                out, z, owner, plain);
         if (p->flags & KHDAYS_G3D_SHADOW_RECEIVER) {
             /* on the polygon ID it was cut from (gfx/character_shadow.c: a sprite's in its flags) */
             const uint32_t receiver = (p->flags & KHDAYS_G3D_SHADOW_SPRITE) ? ((uint32_t)p->flags >> 18) & 63u : p->pltt & 63u;
@@ -1009,7 +1063,9 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, const Khd
         }
         if (mode != 3u && alpha == 31u &&
             ((p->flags & KHDAYS_G3D_MOD) || (textured && (format == 1u || format == 6u || p->replacement >= 0)))) {
-            if (!add_to_run(list, i, opaque_key & KEY_PLAIN, opaque_key & ~KEY_PLAIN, opaque_reference,
+            /* (its texture seen to have no texel in between: no translucent pixel) */
+            const int whole = plain && !(p->flags & KHDAYS_G3D_MOD) && alpha_kind != KHDAYS_ATLAS_BLENDED;
+            if (!add_to_run(list, i, opaque_key & KEY_PLAIN, whole, opaque_key & ~KEY_PLAIN, opaque_reference,
                             translucent_key & ~KEY_PLAIN, (uint8_t)(0x40u | id))) {
                 return 0;
             }
@@ -1109,6 +1165,11 @@ int khdays_native3d_prepare(const KhdaysG3dList *list, int count, int32_t hidden
     }
     *corner_bytes = bytes;
     return 1;
+}
+
+uint32_t khdays_native3d_place(int polygon)
+{
+    return places[polygon];
 }
 
 int khdays_native3d_clips(void)
@@ -1263,8 +1324,8 @@ void khdays_native3d_draw(SDL_GPUCommandBuffer **cmdp, const KhdaysNative3dFrame
         /* the clip volumes' targets, read by the polygons' shader (only with OUT_CLIPS: what they hold from
          * an earlier list is not looked at) */
         SDL_BindGPUFragmentStorageTextures(pass, 0, clip_target, CLIP_TARGETS);
-        if (frame->vram_texels != NULL && nearest != NULL) {
-            const SDL_GPUTextureSamplerBinding texels = {frame->vram_texels, nearest};
+        if (frame->atlas != NULL && nearest != NULL) {
+            const SDL_GPUTextureSamplerBinding texels = {frame->atlas, nearest};
             SDL_BindGPUFragmentSamplers(pass, 0, &texels, 1);
         }
         if (frame->disp3dcnt & 0x4000u) {

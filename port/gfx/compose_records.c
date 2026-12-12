@@ -123,6 +123,7 @@ static inline uint kr_hd_texel(uint i)
 
 #include "compose.h"
 #include "records2d.h"
+#include "only3d.h"
 
 #define ROW_MOST 1024 /* columns of the widest picture */
 #define SCALE_MOST 16
@@ -500,6 +501,39 @@ int khdays_gfx_records_row(const KhdaysRecordsJob *job, int row)
         }
     }
     return 1;
+}
+
+int khdays_gfx_only3d_can(const uint32_t *desc)
+{
+    const uint flags = desc[KD_FLAGS], effect = (desc[KD_BLEND] >> 16) & 3u;
+    /* no colour effect on the 3D or the backdrop, but the 3D's own translucency */
+    const int plain = effect == 0u || (desc[KD_BLEND] & (1u << KD_LAYER_BACKDROP | (effect == 1u ? 0u : 1u))) == 0u;
+    return plain && desc[KD_HOFS3D] == 0u && (flags & KDF_BG0_IS_3D) != 0u && (flags & (1u << KDF_BG_ON_SHIFT)) != 0u;
+}
+
+int khdays_gfx_record_only3d(const uint32_t *record)
+{
+    /* (with no effect, whether the window lets them apply or how a sprite that is not there blends says nothing) */
+    const uint kept = ~(1u << KR_EFFECTS | 3u << KR_SPRITE_MODE);
+    return (record[0] & kept) == (KR_MIXED << KR_KIND_SHIFT | KD_LAYER_BACKDROP << KR_LAYERS |
+                                  KD_LAYER_BACKDROP << (KR_LAYERS + 3u) | KD_LAYER_BACKDROP << (KR_LAYERS + 6u) |
+                                  3u << KR_THROUGH);
+}
+
+uint32_t khdays_gfx_only3d_form(const uint32_t *desc)
+{
+    return (desc[KD_FLAGS] & KDF_SPLIT) != 0u ? KT_SPLIT : KT_SCREEN;
+}
+
+uint32_t khdays_gfx_only3d_blends(const uint32_t *desc)
+{
+    return (desc[KD_BLEND] >> (8u + KD_LAYER_BACKDROP)) & 1u;
+}
+
+uint32_t khdays_gfx_only3d_colour(const uint32_t *desc, uint32_t p3)
+{
+    return kt_colour(khdays_gfx_only3d_form(desc), (desc[KD_FLAGS] & KDF_FINE) != 0u ? 1u : 0u,
+                     khdays_gfx_only3d_blends(desc), desc[KD_BACKDROP], desc[KD_MASTER], p3);
 }
 
 uint32_t khdays_gfx_record_colour(const uint32_t *desc, const uint32_t *record, uint32_t p3, int in3d)
