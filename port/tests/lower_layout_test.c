@@ -1172,7 +1172,11 @@ static void test_row_copies_middle(void)
         CHECK(sy == 40.5f); /* a copy: the row's middle, wherever in the output row */
     }
     khdays_lower_map_rows(&p, 10.5f, (float)last + 0.9f, &sx, &sy);
-    CHECK(sy > 40.85f && sy < 40.95f); /* the row itself, all of it */
+    CHECK(sy > 40.85f && sy < 40.95f); /* the row itself, to its end */
+    khdays_lower_map_rows(&p, 10.5f, (float)last + 0.01f, &sx, &sy);
+    CHECK(sy == 40.5f); /* from its middle: its top edge may show the row above at a scale that is not whole */
+    khdays_lower_map_rows(&p, 10.5f, (float)last + 1.01f, &sx, &sy);
+    CHECK(sy > 41.0f && sy < 41.05f); /* the next row from its top */
     khdays_lower_map_rows(&p, 10.5f, 20.25f, &sx, &sy);
     CHECK(sy == 20.25f); /* a row not repeated */
 }

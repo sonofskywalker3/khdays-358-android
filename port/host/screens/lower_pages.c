@@ -42,8 +42,12 @@ int khdays_lower_map_rows(const KhdaysLowerPlace *p, float ox, float oy, float *
     /* a copy of a repeated row (the last of them is the row itself) takes its middle, as it was told plain by: the
      * picture's finer rows of it may hold the next row's edge (a badge's rim), which repeated is a line of dashes */
     const int copy = next != y && p->rows[band][next] == row && (int)oy == y;
+    /* ... and the row itself after its copies starts at its middle: at a scale that is not whole (4.84x) its first
+     * finer row may be the row above's last, a rule shown again as a thin line under the copies */
+    const int after = !copy && y > 0 && p->rows[band][y - 1] == row;
+    const float in = oy - (float)y;
     *sx = ox;
-    *sy = (float)row + (copy ? 0.5f : oy - (float)y);
+    *sy = (float)row + (copy || (after && in < 0.5f) ? 0.5f : in);
     return 1;
 }
 
