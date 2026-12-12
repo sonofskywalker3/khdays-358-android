@@ -32,6 +32,12 @@ const KhdaysTextureReplacement *khdays_textures_replacement(int id)
     return NULL;
 }
 
+const char *khdays_textures_name(int id)
+{
+    (void)id;
+    return NULL;
+}
+
 uint32_t khdays_textures_version(int id)
 {
     (void)id;

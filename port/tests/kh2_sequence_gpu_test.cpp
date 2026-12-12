@@ -63,6 +63,7 @@ void initialize(KhdaysSequenceImage &p, int w, int h, int lw, int lh, const rend
     p.words[KSI_FACE] = 2;
     p.words[KSI_HD_FACE] = 0xffffffffu;
     set_image(0, w, h, std::vector<std::uint32_t>(std::size_t(w * h)));
+    khdays_sequence_gpu_close(); // the pictures an earlier check drew are ordinary ones again
     khdays_gpu_hd_close();
     require(khdays_gpu_hd_open(device));
 }
@@ -103,6 +104,20 @@ std::vector<std::uint32_t> read(unsigned offset, unsigned bytes)
     SDL_ReleaseGPUTransferBuffer(device, transfer);
     return out;
 }
+// What the card drew last against the same drawn on the CPU, for the 2D composed there.
+void compare_cpu(const std::vector<std::uint32_t> &got, int w)
+{
+    std::uint32_t serial = 0;
+    const std::uint32_t *cpu = khdays_sequence_gpu_drew(0) ? khdays_sequence_gpu_texels(0, &serial) : nullptr;
+    if (cpu == nullptr)
+        throw std::runtime_error("the CPU did not draw the sequence");
+    for (std::size_t i = 0; i < got.size(); ++i)
+        for (unsigned s = 0; s < 32; s += 8)
+            if (std::abs(int((got[i] >> s) & 255) - int((cpu[i] >> s) & 255)) > 2 &&
+                (s == 24 || (got[i] >> 24) != 0 || (cpu[i] >> 24) != 0))
+                throw std::runtime_error("GPU/CPU sequence mismatch at " + std::to_string(i % std::size_t(w)) + "," +
+                                         std::to_string(i / std::size_t(w)));
+}
 void compare(const KhdaysSequenceImage &p, const std::vector<seq::SequenceQuad> &quads,
              const khdays::assets::DecodedTexture &atlas, int lw, int lh, const render::SequenceView &view)
 {
@@ -112,6 +127,7 @@ void compare(const KhdaysSequenceImage &p, const std::vector<seq::SequenceQuad> 
     draw(p);
     const unsigned first = read(0, 16)[0];
     const auto got = read(first * 4u, unsigned(w * h * 4));
+    compare_cpu(got, w);
     int maximum = 0;
     std::size_t bad = 0;
     std::size_t first_bad = got.size();
@@ -1150,6 +1166,7 @@ void private_information(const char *archive, const char *texture)
             draw(p);
             const unsigned first = read(0, 16)[0];
             const auto got = read(first * 4, unsigned(340 * resolution * 60 * resolution * 4));
+            compare_cpu(got, 340 * resolution);
             const auto visible = std::count_if(got.begin(), got.end(), [](unsigned pixel) {
                 return (pixel & 255u) > 220 && ((pixel >> 8) & 255u) < 30 && ((pixel >> 16) & 255u) > 220;
             });

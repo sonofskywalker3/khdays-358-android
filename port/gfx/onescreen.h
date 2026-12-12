@@ -170,6 +170,11 @@ KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count,
     int image_from = -1;
     int from = -1; /* the screen whose brightness the texel takes: -1 the 3D's or the backdrop's */
     for (i = 0u; i < shape_count; ++i) {
+#if defined(KO_REACHES)
+        if (!KO_REACHES(i)) {
+            continue; /* no texel of the part drawn is in it: none of its words read */
+        }
+#endif
         const uint flags = KO_SHAPE(i, KO_FLAGS);
         const float x1 = ko_float(i, KO_DST_X1), y1 = ko_float(i, KO_DST_Y1);
         const float x2 = ko_float(i, KO_DST_X2), y2 = ko_float(i, KO_DST_Y2);

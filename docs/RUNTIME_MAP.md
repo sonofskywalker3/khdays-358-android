@@ -592,6 +592,9 @@ For the picture (`port/runtime/display/display.c`, `port/host/render/gpu_present
   read back each frame and compared -- at 1x with the 2D engines' (the
   software's 3D on, under both), at N x with the old composition -- every
   300 frames how many pixels differed.
+- `KHDAYS_CPU_2D=1` or `0` -- the 2D composed on the CPU, or never; without it, on an
+  Adreno up to the 612 (docs/RENDERING.md).
+- `KHDAYS_PLAIN_3D=0` -- every polygon by the native 3D's full shader (docs/RENDERING.md).
 - `KHDAYS_GFX_CHECK=N` -- at one VBlank in N, the port's 2D composed on the
   CPU (`port/gfx/compose_cpu.c`, the code the GPU runs) and compared with
   the 2D engines', even headless; the first differing frames written out as

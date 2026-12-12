@@ -383,6 +383,22 @@ screen at the field: AYN Thor (Adreno 740, 5x) 39 to 60 pictures a second;
 Intel UHD 770 (8x) 41 to 29 ms a picture; AYANEO Air Mini (Mali-G76) at 3x 26
 to 32 (at 2x the DS-sized pass costs what it spares, so not there).
 
+On a graphics card far slower at all this than the CPU, the CPU composes the 2D
+(`host/render/cpu_2d.c`, a few threads over `gfx/compose_records.c`): on an
+Adreno up to the 612, or with `KHDAYS_CPU_2D=1` (`0`: never). It runs `compose.h`
+itself, so the pictures are the same (`khdays-elements` compares every output
+pixel of random screens, `KHDAYS_GFX=savings` the game's). A screen without 3D is
+finished there and sent as a picture. With the card's 3D in it, each DS pixel
+gets a record of what the 3D leaves open (`gfx/records2d.h`: the three topmost
+things, where the 3D lies among them, the see-through one), or one for each
+place in it where an element makes them differ, and `shaders/records2d.hlsl`
+finishes each output pixel with the 3D there. While only the 3D moves, the last
+records are used again, and a screen where nothing changed is not made again. A
+picture the card draws itself (`kh2_sequence.hlsl`: the HUD's animated pieces) is
+drawn on the CPU too, when its commands change (`gfx/sequence_cpu.c`). The card
+still composes a screen with the radar's picture, or with an element in the 3D's
+own layer. `KHDAYS_PERF` says what it took, and why a screen was left to the card.
+
 Before each screen's composition, `shaders/layers2d.hlsl` looks each layer's
 colour up once for each DS pixel (the N x N output pixels of a DS pixel would
 each look it up again): `compose2d.hlsl` takes those, and looks up itself only
@@ -557,6 +573,17 @@ pixels is drawn twice, its opaque pixels first (writing the depth, as the DS
 does) and then its translucent ones; runs of such polygons drawn alike are
 drawn as two draws. The rest of the polygons drawn alike (pipeline, stencil
 reference) are one draw.
+
+Most polygons need little of that: `native3d_plain.hlsl` is the same shader
+without replacement textures, texture smoothing, edges, clip volumes and shadow
+receivers, for the polygons (and lists) with none of them (`plain_polygon`). The
+polygon's words come to it with the corners, and the texture memory is bound as a
+texture of its 32-bit words, RGBA8 (`gpu_raster3d.c` `vram_texels`, the changed pages
+copied into it as into the buffer), which a card reads through its texture cache.
+On an Adreno 610 the full shader took 44 ms for the field at 2x; a constant
+colour, 5. `KHDAYS_PLAIN_3D=0` leaves every polygon to the full one. The shader is
+part of the draw's pipeline, but ends no run of polygons drawn twice: the opaque
+pixels of all still come before the translucent ones of any.
 
 A picture writes only the targets what finishes it reads: the colour, alpha
 and flags always; the first translucent colour when the rear plane can be empty;

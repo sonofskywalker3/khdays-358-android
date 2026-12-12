@@ -2,7 +2,7 @@
  * the elements standing in for it) composed by port/gfx/compose.h as the game's frames are; and the 3D put among a
  * DS pixel's 2D (compose_core.h kd_over3d) against the composition.
  *   ctest --test-dir build/port/obj-x64 -R khdays-elements --output-on-failure */
-#include "../gfx/describe.h"
+#include "../gfx/compose_records.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -265,6 +265,174 @@ static void over3d_matches_composition(void)
     CHECK(differing == 0);
 }
 
+/* The 2D composed on the CPU for the card to put the 3D in (compose_records.h): random screens, every output pixel
+ * against the composition's own there, the 3D random at each. */
+#define RECORD_SCREENS 160
+#define RECORD_ROWS 4     /* rows looked at of each */
+#define RECORD_PLACES 600 /* DS pixels with a record for each place, more than those rows need */
+static uint32_t recorded[(448 * H + RECORD_PLACES * 4 * 9) * KHDAYS_RECORD_WORDS], painted[W * 3 * H * 3];
+static int record_next;
+
+static int record_take(void *user, int n)
+{
+    const int at = record_next;
+    (void)user;
+    record_next += n;
+    return at + n <= (int)(sizeof(recorded) / (KHDAYS_RECORD_WORDS * 4u)) ? at : -1;
+}
+
+static unsigned rnd(unsigned n)
+{
+    static uint32_t s = 12345u;
+    s = s * 1664525u + 1013904223u;
+    return (s >> 8) % n;
+}
+
+static void random_scene(void)
+{
+    scene();
+    for (int i = 0; i < (int)sizeof(palette); i += 2) {
+        put16(palette + i, rnd(0x8000));
+    }
+    for (int i = 0; i < 0x10000; ++i) {
+        bg_a[i] = rnd(3) ? 0 : (uint8_t)rnd(256); /* tiles, most texels transparent; and maps of them */
+        obj_a[i] = rnd(2) ? 0 : (uint8_t)rnd(256);
+    }
+    put32(io, 0x00010000u | rnd(0x100) << 8 | (rnd(4) ? 0x100u | 0x1000u : 0u) | 0x10u | (rnd(4) ? 8u : 0u));
+    for (int b = 0; b < 4; ++b) {
+        put16(io + 8 + 2 * b, rnd(4) | rnd(4) << 2 | (b + 4u) << 8);
+        put32(io + 0x10 + 4 * b, rnd(512) | rnd(512) << 16);
+    }
+    for (int w = 0; w < 4; ++w) {
+        put16(io + 0x40 + 2 * w, rnd(0x10000));
+    }
+    put32(io + 0x48, rnd(0x10000) | rnd(0x10000) << 16);
+    put16(io + 0x50, rnd(0x4000));                       /* BLDCNT */
+    put32(io + 0x52, rnd(17) | rnd(17) << 8 | rnd(17) << 16);
+    put16(io + 0x6c, rnd(3) ? 0u : rnd(3) << 14 | rnd(17)); /* MASTER_BRIGHT */
+    for (int i = 0; i < 128; ++i) {
+        put16(oam + 8 * i, rnd(192) | (rnd(4) ? 0u : rnd(3) << 10)); /* square ones, some see-through or windows */
+        put16(oam + 8 * i + 2, rnd(512) | rnd(4) << 14);
+        put16(oam + 8 * i + 4, rnd(1024) | rnd(4) << 10 | rnd(16) << 12);
+    }
+}
+
+static void records(void)
+{
+    static uint32_t elements[10 * KE_WORDS], rows[256 * 4];
+    /* a mod's sheets: colours at 4x with smaller copies (past the last, any), at 2x, at 1x, indices at 2x, a bitmap */
+    static uint32_t texels_of_sheets[5][2 * 128 * 128], hd_bg[32 * 512], hd_obj[16 * 512];
+    const KhdaysRecordsSheet sheets[5] = {{texels_of_sheets[0], 128, 128, 2u | 8u | 4u << 8 | 4u << 16},
+                                          {texels_of_sheets[1], 64, 64, 2u | 2u << 8 | 4u << 16},
+                                          {texels_of_sheets[2], 32, 32, 2u | 1u << 8 | 4u << 16},
+                                          {texels_of_sheets[3], 64, 64, 3u | 2u << 8 | 4u << 16},
+                                          {texels_of_sheets[4], 128, 128, 4u | 4u << 8 | 64u << 16}};
+    long compared = 0, with_3d = 0, by_place = 0, wrong = 0, sprite_over = 0;
+    memset(rows, 0xff, sizeof(rows));
+    for (int i = 0; i < 5; ++i) {
+        for (int t = 0; t < 2 * 128 * 128; ++t) {
+            /* clear, whole, or partly so: what is under it shows */
+            texels_of_sheets[i][t] = rnd(0x1000000) | (rnd(3) == 0 ? 0u : rnd(2) ? 255u : rnd(256)) << 24;
+        }
+    }
+    for (int i = 0; i < 4; ++i) {
+        image(i, 32, 32, 1);
+        for (int t = 0; t < 32 * 32; ++t) {
+            images[i][t] = rnd(2) ? 0u : i < 2 ? KET_OPAQUE | rnd(256) : rnd(3) << 31 | (rnd(0x10000) << 15 | rnd(0x8000));
+        }
+    }
+    for (int s = 0; s < RECORD_SCREENS; ++s) {
+        KhdaysGfxMemory m;
+        KhdaysRecordsJob job;
+        const unsigned count = s & 1 ? rnd(11) : 0u;
+        int part[1][4] = {{0, (int)rnd(H - RECORD_ROWS), 0, 0}};
+        random_scene();
+        memset(&latch, 0, sizeof(latch));
+        khdays_gfx_describe(io, palette, oam, 0, &latch, desc);
+        for (unsigned e = 0; e < count; ++e) {
+            const int direct = rnd(2) != 0;
+            const uint32_t slot = rnd(2) ? KES_SPRITES | rnd(4) : 1u + rnd(3);
+            element(elements + e * KE_WORDS, slot | (direct ? KES_DIRECT : 0u), (float)rnd(2000) / 10.0f,
+                    (float)rnd(1500) / 10.0f, 20.0f + (float)rnd(800) / 10.0f, 20.0f + (float)rnd(800) / 10.0f,
+                    (direct ? 2 : 0) + (int)rnd(2), 32, 32);
+        }
+        desc[KD_ELEMENTS] = count;
+        memory_of(&m, elements, NULL);
+        desc[KD_FLAGS] |= (rnd(2) ? KDF_FINE : 0u) | (rnd(3) == 0 ? KDF_SPLIT | KDF_FINE : 0u);
+        memset(&job, 0, sizeof(job));
+        if (s % 3 == 0) {
+            for (int i = 0; i < 32 * 512; ++i) {
+                hd_bg[i] = rnd(3) == 0 ? (1u + rnd(5)) << 20 | rnd(16) : 0u;
+                hd_obj[i % (16 * 512)] = rnd(3) == 0 ? (1u + rnd(5)) << 20 | rnd(16) : 0u;
+            }
+            job.hd_bg = hd_bg;
+            job.hd_obj = hd_obj;
+            job.sheets = sheets;
+        }
+        job.columns = W;
+        if (!(desc[KD_FLAGS] & KDF_SPLIT) && khdays_gfx_records_need_3d(desc) && rnd(3) == 0) {
+            job.columns = 448;
+            desc[KD_WIDE] = (448 - W) / 2;
+            for (int i = 0; i < 48; ++i) {
+                desc[KD_SIDES + i] = rnd(0x10000) | rnd(0x10000) << 16;
+                desc[KD_SIDES + i] &= ~((desc[KD_SIDES + i] & 0xaaaaaaaau) >> 1); /* no cell on both sides */
+            }
+        }
+        part[0][2] = job.columns;
+        part[0][3] = part[0][1] + RECORD_ROWS;
+        CHECK(khdays_gfx_records_can(desc, &m));
+        job.desc = desc;
+        job.memory = &m;
+        job.sprite_rows = rows;
+        job.scale = 1 + (int)rnd(3);
+        job.parts = (const int(*)[4])part;
+        job.part_count = 1;
+        job.take = record_take;
+        if (khdays_gfx_records_need_3d(desc)) {
+            job.records = recorded;
+            record_next = job.columns * H;
+        } else {
+            job.picture = painted;
+        }
+        khdays_gfx_records_begin(&job);
+        for (int row = part[0][1]; row < part[0][3]; ++row) {
+            CHECK(khdays_gfx_records_row(&job, row));
+            for (int at = 0; at < job.columns * job.scale * job.scale; ++at) {
+                const int x = at / (job.scale * job.scale), in = at % (job.scale * job.scale);
+                const int fx = in % job.scale, fy = in / job.scale;
+                /* (no 3D, all of it, some; some moved over the 2D) */
+                const uint32_t p3 = rnd(0x1000000) | (rnd(3) == 0 ? 31u : rnd(32)) << 24 | (rnd(8) == 0 ? 1u << 29 : 0u);
+                const int hofs = desc[KD_HOFS3D] < 256 ? (int)desc[KD_HOFS3D] : (int)desc[KD_HOFS3D] - 512;
+                const int in3d = job.columns != W ? x + hofs >= 0 && x + hofs < job.columns
+                                                  : ((x + (int)desc[KD_HOFS3D]) & 511) < W;
+                const uint32_t want = khdays_gfx_records_reference(&job, x, row, fx, fy, p3);
+                uint32_t got;
+                if (job.picture != NULL) {
+                    got = painted[(row * job.scale + fy) * W * job.scale + x * job.scale + fx];
+                } else {
+                    const uint32_t *r = recorded + (row * job.columns + x) * KHDAYS_RECORD_WORDS;
+                    if (r[0] >> 30 == 2u) { /* KR_PLACES */
+                        r = recorded + (r[1] + (uint32_t)in) * KHDAYS_RECORD_WORDS;
+                        ++by_place;
+                    }
+                    got = khdays_gfx_record_colour(desc, r, in3d ? p3 : 0u, in3d);
+                    with_3d += r[0] >> 30 == 1u;
+                    sprite_over += r[0] >> 30 == 1u && ((r[0] >> 23) & 0x7fu) != 0u; /* KR_OVER */
+                }
+                ++compared;
+                if (got != want && ++wrong <= 10) {
+                    fprintf(stderr, "records: screen %d, %d,%d place %d,%d: %08x, not %08x (flags %08x, 3D %08x)\n", s,
+                            x, row, fx, fy, (unsigned)got, (unsigned)want, (unsigned)desc[KD_FLAGS], (unsigned)p3);
+                }
+            }
+        }
+    }
+    CHECK(wrong == 0);
+    CHECK(with_3d > compared / 20 && by_place > compared / 200 && sprite_over > 100); /* (the screens had what is compared) */
+    fprintf(stderr, "records: %ld compared, %ld wrong, %ld with the 3D, %ld by place, %ld under a see-through sprite\n",
+            compared, wrong, with_3d, by_place, sprite_over);
+}
+
 int main(void)
 {
     uint32_t r[KE_WORDS * 2];
@@ -380,6 +548,7 @@ int main(void)
         CHECK(khdays_gfx_pixel_cpu(desc, &m, 40, 40) != 0);
     }
     over3d_matches_composition();
+    records();
     for (int i = 0; i < 8; ++i)
         free(images[i]);
     if (failures) {

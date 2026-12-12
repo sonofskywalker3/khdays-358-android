@@ -1,0 +1,54 @@
+/* A screen's 2D composed on the CPU at an output scale, for a card whose compute is too slow for it (records2d.h).
+ * Plain C: the caller gives the rows to its threads (host/render/cpu_2d.h). */
+#ifndef KHDAYS_GFX_COMPOSE_RECORDS_H
+#define KHDAYS_GFX_COMPOSE_RECORDS_H
+
+#include "describe.h"
+
+#define KHDAYS_RECORD_WORDS 4
+
+/* A picture a mod's tiles come from (runtime/mods/textures.h): as the card has it, info's bit 8 set when the smaller
+ * copies follow its texels. */
+typedef struct KhdaysRecordsSheet {
+    const uint32_t *texels;
+    uint32_t width, height, info;
+} KhdaysRecordsSheet;
+#define KHDAYS_RECORDS_SHEETS 4096 /* as many as a tile's word can name */
+
+typedef struct KhdaysRecordsJob {
+    const uint32_t *desc; /* as the card is sent it: KDF_SPLIT, KDF_FINE, KD_WIDE */
+    const KhdaysGfxMemory *memory;
+    const uint32_t *sprite_rows; /* 4 words for each of 256 rows: the sprites it may show */
+    /* the mods' tiles: a word each 32 bytes of the engine's layers' memory and of its sprites' (runtime/mods/
+     * tiles2d.h), and the pictures they name; NULL without any */
+    const uint32_t *hd_bg, *hd_obj;
+    const KhdaysRecordsSheet *sheets;
+    int scale;                   /* output pixels a DS pixel, each way */
+    int columns;                 /* 256, or the wider picture's */
+    const int (*parts)[4];       /* what is composed: x0, y0, x1, y1, DS pixels; the rest is left as it is */
+    int part_count;
+    /* A screen the 3D is not in: its picture, RGBA8, columns x scale wide. Else NULL, and: */
+    uint32_t *picture;
+    /* a record a DS pixel, columns a row; those of the pixels not the same at every place (KR_PLACES) from
+     * `places` on, scale x scale each. khdays_gfx_records_row takes them by `take` (its user's counter, any
+     * thread): the first of `n` more, or -1 when there is no room. */
+    uint32_t *records;
+    int (*take)(void *user, int n);
+    void *user;
+} KhdaysRecordsJob;
+
+/* Whether the CPU can compose the screen: nothing of it is drawn under the 3D's place by an element. */
+int khdays_gfx_records_can(const uint32_t *desc, const KhdaysGfxMemory *memory);
+/* Whether the 3D is in it (then `records`, else `picture`). */
+int khdays_gfx_records_need_3d(const uint32_t *desc);
+
+/* One job at a time: begin, then each row 0-191 once from any threads, then nothing. */
+void khdays_gfx_records_begin(const KhdaysRecordsJob *job);
+/* Composes DS row `row`; 0 when `take` had no room (the job is then of no use). */
+int khdays_gfx_records_row(const KhdaysRecordsJob *job, int row);
+
+/* For the tests: a record's colour with the 3D p3 there, and the composition's own at that place. */
+uint32_t khdays_gfx_record_colour(const uint32_t *desc, const uint32_t *record, uint32_t p3, int in3d);
+uint32_t khdays_gfx_records_reference(const KhdaysRecordsJob *job, int x, int row, int fx, int fy, uint32_t p3);
+
+#endif

@@ -63,6 +63,8 @@ cbuffer Params : register(b0, space2) {
     uint origin_x;        // the texel the dispatch starts at (part of the picture: gfx_render.c one_covers)
     uint origin_y;
     uint source_scales;   // upper2d's N in bits 0-15, lower2d's in 16-31 (each screen at its own)
+    uint reach_low;       // the part drawn: the shapes that can give one of its texels, a bit each (0-31, 32-63;
+    uint reach_high;      // the 64th and after: every one looked at)
 };
 
 #define FINISH3D_SCALED
@@ -99,6 +101,7 @@ uint image_at(uint image, float x, float y)
         return 0u;
     return hd.Load((first + (uint)y * w + (uint)x) * 4u);
 }
+#define KO_REACHES(i) ((i) >= 64u || ((((i) < 32u ? reach_low : reach_high) >> ((i) & 31u)) & 1u) != 0u)
 #define KO_IMAGE(image, x, y) image_at((image), (x), (y))
 #include "../gfx/onescreen.h"
 

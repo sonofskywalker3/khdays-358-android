@@ -91,6 +91,11 @@ static int weaker_card; /* a Mali or an older Adreno (window_cap_for) */
  * Mali-G76 (driver 26.0.0) lost it in none of 8 with Fast 2D at the same place, and gains with it (2x: 49 -> 54).
  * On the older Adrenos it halves the 2D's cost (the Tab A9+'s field: 47 ms -> 22 ms). On by hand it stays on. */
 static int fast_2d_auto;
+/* The 2D composed on the CPU (gfx_render.h khdays_gfx_render_set_cpu_2d). On the Retroid Pocket Duo Lite's Adreno 610
+ * the card took 750 ms a picture for the field's two screens at 2x, one of the CPU's threads 25 ms a screen; the Tab
+ * A9+'s Adreno 619 takes 22 ms with Fast 2D. */
+#define CPU_2D_ADRENO_MOST 612
+static int cpu_2d_auto;
 #define UNSHOWN_SAID_EVERY_MS 60000 /* khdays_present_unshown: its line in the log, at most this often */
 #define NEW_SURFACE_TRIES 120         /* khdays_present_new_surface: turns of the loop (about 2 s) */
 
@@ -246,6 +251,7 @@ static int window_cap_for(SDL_GPUDevice *gpu)
                                                                                                    : ANDROID_2D_CAP;
     weaker_card = android_2d_cap == ANDROID_WEAK_2D_CAP;
     fast_2d_auto = weaker_card && SDL_strstr(name, "Mali-G57") == NULL;
+    cpu_2d_auto = model > 0 && model <= CPU_2D_ADRENO_MOST;
     if (model > 0 && model < OLDER_ADRENO_BELOW) {
         fprintf(stderr, "host: an older Adreno: the window's resolution stops at %dx\n", OLDER_ADRENO_WINDOW_CAP);
         return OLDER_ADRENO_WINDOW_CAP;
@@ -2405,6 +2411,7 @@ static void present_now(const KhdaysFramePackage *p, int first)
         khdays_gfx_render_set_smooth_3d(video.smooth_scaling);
         const int coarse = video.fast_2d == KHDAYS_FAST_2D_ON || (video.fast_2d == KHDAYS_FAST_2D_AUTO && fast_2d_auto);
         khdays_gfx_render_set_coarse_2d(coarse);
+        khdays_gfx_render_set_cpu_2d(cpu_2d_auto);
         speed_drew(!video.one_screen                                                        ? "two screens"
                    : one_kind == KHDAYS_SCREENS_SIDE_BY_SIDE                                  ? "one screen, both side by side"
                    : one_kind == KHDAYS_SCREENS_UPPER || one_kind == KHDAYS_SCREENS_LOWER ? "one screen"
@@ -2798,6 +2805,8 @@ typedef struct BottomSlot {
     Uint64 order;          /* when it was sent */
     int rows_h, rows_row0; /* the lower screen's extra rows under it: their height there, their first DS row */
     int page_h;            /* the port's own picture instead (khdays_present_lower_page), this high; 0: no */
+    int ready;             /* the card has finished it: not shown yet */
+    const uint8_t *shown;  /* its memory, while the thread below shows it */
 } BottomSlot;
 static BottomSlot bottom_slots[BOTTOM_SLOTS];
 static int bottom_w, bottom_h;
@@ -2815,8 +2824,68 @@ static void page_release(void)
     page_w = page_h = page_on = 0;
 }
 
+/* A finished copy is shown by a thread of its own: an Adreno 610 gives the copy in memory that takes the CPU 20 ms to
+ * read (1280 x 960), which every picture of the game waited for. It is read first, then shown from ordinary memory, so
+ * that bottom_screen.c's lock, which this thread's calls take each picture, is held no longer than before. */
+#define SHOWING_NONE 0
+#define SHOWING 1
+#define SHOWING_DONE 2
+static struct {
+    SDL_Thread *thread;
+    SDL_Semaphore *go;
+    SDL_AtomicInt state;
+    BottomSlot *slot;
+    int w, h;
+    uint8_t *copy;
+    size_t copy_bytes;
+} showing;
+
+static void bottom_show(const BottomSlot *s, const uint8_t *rgba, int w, int h)
+{
+    if (s->page_h > 0) {
+        khdays_bottom_present_page(rgba, w, s->page_h, w * 4);
+    } else {
+        khdays_bottom_present(rgba, w, h, w * 4, s->rows_h, s->rows_row0);
+    }
+}
+
+static int SDLCALL bottom_thread(void *data)
+{
+    (void)data;
+    for (;;) {
+        SDL_WaitSemaphore(showing.go);
+        const BottomSlot *s = showing.slot;
+        const size_t bytes = (size_t)showing.w * 4u * (size_t)(s->page_h > 0 ? s->page_h : showing.h + s->rows_h);
+        if (bytes > showing.copy_bytes) {
+            SDL_free(showing.copy);
+            showing.copy = (uint8_t *)SDL_malloc(bytes);
+            showing.copy_bytes = showing.copy != NULL ? bytes : 0;
+        }
+        if (showing.copy != NULL) {
+            SDL_memcpy(showing.copy, s->shown, bytes);
+        }
+        bottom_show(s, showing.copy != NULL ? showing.copy : s->shown, showing.w, showing.h);
+        SDL_SetAtomicInt(&showing.state, SHOWING_DONE);
+    }
+}
+
+/* The copy the thread has shown given back; with `wait`, once it has. */
+static void bottom_shown(int wait)
+{
+    while (wait && SDL_GetAtomicInt(&showing.state) == SHOWING) {
+        SDL_Delay(1);
+    }
+    if (SDL_GetAtomicInt(&showing.state) == SHOWING_DONE) {
+        SDL_UnmapGPUTransferBuffer(device, showing.slot->buffer);
+        showing.slot->shown = NULL;
+        showing.slot = NULL;
+        SDL_SetAtomicInt(&showing.state, SHOWING_NONE);
+    }
+}
+
 static void bottom_release(void)
 {
+    bottom_shown(1);
     for (int i = 0; i < BOTTOM_SLOTS; ++i) {
         BottomSlot *s = &bottom_slots[i];
         if (s->fence != NULL) {
@@ -2846,20 +2915,43 @@ static void bottom_show_finished(void)
             SDL_WaitForGPUFences(device, true, &s->fence, 1);
             SDL_ReleaseGPUFence(device, s->fence);
             s->fence = NULL;
-            if (newest == NULL || s->order > newest->order) {
-                newest = s;
-            }
+            s->ready = 1;
         }
+        if (s->ready && (newest == NULL || s->order > newest->order)) {
+            newest = s;
+        }
+    }
+    bottom_shown(0);
+    for (int i = 0; i < BOTTOM_SLOTS; ++i) {
+        bottom_slots[i].ready = bottom_slots[i].ready && &bottom_slots[i] == newest;
+    }
+    if (SDL_GetAtomicInt(&showing.state) != SHOWING_NONE) {
+        return; /* the one before is being shown: the newest after it */
+    }
+    if (newest != NULL) {
+        newest->ready = 0;
     }
     /* (a copy sent before the port's picture came or went is the other's: the display keeps what it has) */
     if (newest != NULL && (newest->page_h > 0) == page_on && (page_on || !port_screen)) {
         const uint8_t *rgba = (const uint8_t *)SDL_MapGPUTransferBuffer(device, newest->buffer, false);
-        if (rgba != NULL) {
-            if (newest->page_h > 0) {
-                khdays_bottom_present_page(rgba, bottom_w, newest->page_h, bottom_w * 4);
-            } else {
-                khdays_bottom_present(rgba, bottom_w, bottom_h, bottom_w * 4, newest->rows_h, newest->rows_row0);
-            }
+        if (rgba == NULL) {
+            return;
+        }
+        if (showing.go == NULL) {
+            showing.go = SDL_CreateSemaphore(0);
+        }
+        if (showing.thread == NULL && showing.go != NULL) {
+            showing.thread = SDL_CreateThread(bottom_thread, "lower display", NULL);
+        }
+        if (showing.thread != NULL) {
+            newest->shown = rgba;
+            showing.slot = newest;
+            showing.w = bottom_w;
+            showing.h = bottom_h;
+            SDL_SetAtomicInt(&showing.state, SHOWING);
+            SDL_SignalSemaphore(showing.go);
+        } else {
+            bottom_show(newest, rgba, bottom_w, bottom_h);
             SDL_UnmapGPUTransferBuffer(device, newest->buffer);
         }
     }
@@ -2942,11 +3034,13 @@ static void send_bottom(SDL_Texture *lower, const SDL_FRect *from)
     } else if (port_screen) {
         /* the port's screen on the upper display stands for the game's lower one under it: the lower
          * display shows the mark rather than the page that screen replaces */
+        bottom_shown(1); /* (a picture still on its way would cover it) */
         khdays_bottom_present_mark();
         return;
     }
     for (int i = 0; i < BOTTOM_SLOTS && slot == NULL; ++i) {
-        slot = bottom_slots[i].fence == NULL ? &bottom_slots[i] : NULL;
+        slot = bottom_slots[i].fence == NULL && !bottom_slots[i].ready && bottom_slots[i].shown == NULL ? &bottom_slots[i]
+                                                                                                         : NULL;
     }
     if (slot == NULL || (cmd = SDL_AcquireGPUCommandBuffer(device)) == NULL) {
         return;
@@ -3127,6 +3221,7 @@ void khdays_present_draw(void)
         khdays_present_set_video(&given_video); /* the second display came or went */
     }
     if (two_displays && video.one_screen && one_drawn) {
+        bottom_shown(1); /* (a picture still on its way would cover it) */
         khdays_bottom_present_mark(); /* the HD title on the upper display (below), the lower one its logo */
     } else if (two_displays && draw_two_displays()) {
         return;

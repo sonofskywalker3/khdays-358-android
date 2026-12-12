@@ -807,28 +807,6 @@ KD_FN uint kd_rgb8(uint c)
     return (c & KD_HD) != 0u ? c & 0xffffffu : kd_fine(c & 0x7fffu);
 }
 
-/* t of RGB888 colour a and 1 - t of b. */
-KD_FN uint kd_mix8(uint a, uint b, float t)
-{
-    uint mixed = 0u, s;
-    for (s = 0u; s < 24u; s += 8u) {
-        const float v = (float)((a >> s) & 255u) * t + (float)((b >> s) & 255u) * (1.0f - t);
-        mixed |= (uint)(v + 0.5f) << s;
-    }
-    return mixed;
-}
-
-/* The same in BGR555. */
-KD_FN uint kd_mix5(uint a, uint b, float t)
-{
-    uint mixed = 0u, s;
-    for (s = 0u; s < 15u; s += 5u) {
-        const float v = (float)((a >> s) & 31u) * t + (float)((b >> s) & 31u) * (1.0f - t);
-        mixed |= (uint)(v + 0.5f) << s;
-    }
-    return mixed;
-}
-
 /* A layer's or a sprite's colour that does not cover all of what is under it (the elements', a replaced
  * tile's soft edge): KD_HD, the colour, and in bits 24-30 how much of what is under it shows (1-127 of
  * 127; 0 covers it, as every other colour). */
@@ -1005,20 +983,6 @@ KD_FN int kd_through(uint color[4], KdSprite spr, uint mask)
         return (int)KD_LAYER_SPRITE;
     }
     return layer;
-}
-
-/* Two pixels of the one-screen pass (kd_split: K in bits 0-23, and 0, or
- * 1 + F x 254 in bits 24-31, for K + F x X) mixed: t of a, 1 - t of b. */
-KD_FN uint kd_mix_split(uint a, uint b, float t)
-{
-    const float fa = (a >> 24) == 0u ? 1.0f : (float)((a >> 24) - 1u) / 254.0f;
-    const float fb = (b >> 24) == 0u ? 1.0f : (float)((b >> 24) - 1u) / 254.0f;
-    const uint ka = (a >> 24) == 0u ? 0u : a & 0xffffffu, kb = (b >> 24) == 0u ? 0u : b & 0xffffffu;
-    const float f = fa * t + fb * (1.0f - t);
-    if ((a >> 24) == 0u && (b >> 24) == 0u) {
-        return 0u;
-    }
-    return kd_mix8(ka, kb, t) | ((1u + (uint)(f * 254.0f + 0.5f)) << 24);
 }
 
 /* A layer's colour at a DS pixel (kd_layer): the includer may define it to give the colour looked up

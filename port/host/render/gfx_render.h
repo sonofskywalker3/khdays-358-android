@@ -83,6 +83,10 @@ void khdays_gfx_render_set_smooth_3d(int on);
 /* 1: the one-screen picture's two sources are composed a DS pixel at a time and enlarged, when the frame has
  * no 2D graphics finer than the DS's ([video] fast_2d; auto: a weaker card, gpu_present.c window_cap_for). */
 void khdays_gfx_render_set_coarse_2d(int on);
+/* Whether the CPU composes the 2D (cpu_2d.h), the card only putting the 3D in: for a card far slower at it than the
+ * CPU. A screen the CPU can't compose (a mod's tiles, a picture the card draws itself) is the card's as without it.
+ * KHDAYS_CPU_2D=1 or 0 says it over this. */
+void khdays_gfx_render_set_cpu_2d(int on);
 /* Since the start: every DS screen composed, and those composed a DS pixel at a time (Fast 2D as it came out). */
 void khdays_gfx_render_coarse_counts(unsigned *composed, unsigned *coarse);
 /* [video] partial_2d and keep_screens: on one screen only the parts of the screens the picture's shapes read

@@ -34,6 +34,10 @@ void khdays_gpu_hd_next_frame(void);
  * not write through the white texel's entry of one that is not). */
 int khdays_gpu_hd_on_card(uint32_t id);
 
+/* Picture `id`'s texels as the card has them, for the CPU to read as the shaders do: followed by the smaller copies of
+ * one that has them (bit 8 of `info`), kept until khdays_gpu_hd_close. NULL: no such picture, or no memory. */
+const uint32_t *khdays_gpu_hd_texels(uint32_t id, uint32_t *info);
+
 /* For the tests: the most the buffer holds lowered to `bytes` (0: the most, 4 GB), before opening it. */
 void khdays_gpu_hd_set_most(uint64_t bytes);
 

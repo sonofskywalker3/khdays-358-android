@@ -3,11 +3,13 @@
  * each screen at N x, wrapped as a texture of the window's renderer; on one screen onescreen.hlsl
  * then makes the single picture from both. */
 #include "gfx_render.h"
+#include "cpu_2d.h"
 #include "gpu_hd.h"
 #include "kh2_sequence_gpu.h"
 #include "gpu_raster3d.h"
 #include "two_screens.h"
 #include "../../runtime/display/frame_package.h"
+#include "../../runtime/mods/textures.h"
 #include "generated/capture_cs.h"
 #include "gpu_pieces.h"
 #include "generated/compose2d_cs.h"
@@ -23,6 +25,7 @@
 #include "generated/layers2d_cs.h"
 #include "generated/onescreen_cs.h"
 #include "generated/onescreen_plain_cs.h"
+#include "generated/records2d_cs.h"
 #include "generated/shrink_cs.h"
 #include "generated/spread2d_cs.h"
 #include "../../gfx/spread2d.h"
@@ -121,6 +124,7 @@ typedef struct OneScreenParams {
     uint32_t hud3d;                                /* the HUD's 3D apart (gpu_raster3d.h), at `scale` */
     uint32_t origin_x, origin_y;                   /* the texel a dispatch starts at (one_covers) */
     uint32_t source_scales;                        /* upper2d's scale in bits 0-15, lower2d's in 16-31 */
+    uint32_t reach_low, reach_high;                /* the shapes reaching the part drawn, a bit each */
 } OneScreenParams;
 
 /* The areas of the package's 2D memory, each in a buffer of its own. */
@@ -157,7 +161,7 @@ static int gpu_submit_timed(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd, const
 {
     /* (8 were too few: a picture has a dozen passes or more, and every label past the eighth was counted as one) */
     static const char *labels[GPU_TIME_LABELS];
-    static double total_ms[GPU_TIME_LABELS];
+    static double total_ms[GPU_TIME_LABELS], before_ms[GPU_TIME_LABELS];
     static int count[GPU_TIME_LABELS];
     SDL_GPUFence *fence;
     Uint64 t0;
@@ -171,7 +175,9 @@ static int gpu_submit_timed(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd, const
         ++k;
     }
     labels[k] = label;
-    SDL_WaitForGPUIdle(dev); /* what came before not counted */
+    t0 = SDL_GetTicksNS();
+    SDL_WaitForGPUIdle(dev); /* what came before not counted, but said: work without a name of its own */
+    before_ms[k] += (double)(SDL_GetTicksNS() - t0) / 1e6;
     t0 = SDL_GetTicksNS();
     fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
     if (fence == NULL) {
@@ -181,8 +187,9 @@ static int gpu_submit_timed(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd, const
     SDL_ReleaseGPUFence(dev, fence);
     total_ms[k] += (double)(SDL_GetTicksNS() - t0) / 1e6;
     if (++count[k] >= every) {
-        fprintf(stderr, "gpu time: %s %.2f ms on average\n", label, total_ms[k] / count[k]);
-        total_ms[k] = 0.0;
+        fprintf(stderr, "gpu time: %s %.2f ms on average, after %.2f ms of what was sent before\n", label,
+                total_ms[k] / count[k], before_ms[k] / count[k]);
+        total_ms[k] = before_ms[k] = 0.0;
         count[k] = 0;
     }
     return 1;
@@ -1067,6 +1074,22 @@ int khdays_gfx_render_open(SDL_GPUDevice *d)
 
 static void forget_kept(void); /* (kept_screen, below) */
 
+#define ONE_READS 64
+
+/* What engine e's records on the card were made of: unchanged, they are used again (the 3D alone moved). */
+typedef struct CpuKept {
+    int scale, columns, parts[ONE_READS][4], part_count;
+    int with3d;
+    uint32_t versions; /* of the pictures it was made from */
+} CpuKept;
+static struct {
+    int ok, stale;
+    CpuKept how;
+} cpu_kept[2];
+static SDL_GPUTexture *cpu_shown[2]; /* the engine's screen when the last thing drawn in it is the CPU's picture */
+
+static void cpu_close(void);
+
 static void drop_screens(void)
 {
     forget_kept(); /* the screens kept were these textures' */
@@ -1146,6 +1169,7 @@ void khdays_gfx_render_close(void)
     quads_of = NULL;
     quads_drawn = 0;
     khdays_gpu_pieces_close();
+    cpu_close();
     drop_screens();
     drop_shop();
     drop_shrunk(&shrunk_screen[0]);
@@ -1269,6 +1293,7 @@ static int screens(int scale_a, int scale_b, int columns_a)
         for (int e = 0; e < 2; ++e) {
             const int columns = e == 0 ? columns_a : KHDAYS_FRAME_W;
             const int scale = e == 0 ? scale_a : scale_b;
+            cpu_kept[e].ok = 0; /* (a picture the CPU made is not in the new one) */
             screen[e] = make_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
                                      SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE,
                                      columns * scale, KHDAYS_FRAME_H * scale);
@@ -1414,6 +1439,7 @@ static int ensure_buffer(SDL_GPUBuffer **buffer, uint32_t *bytes, uint32_t need)
     if (need <= *bytes) {
         return 1;
     }
+    *bytes = SDL_max(*bytes, 4096u);
     while (*bytes < need) {
         *bytes *= 2;
     }
@@ -1655,7 +1681,6 @@ static int whole_screens(void)
 #define ONE_TILE 8
 #define ONE_TILES_X (PRE_COLUMNS / ONE_TILE)
 #define ONE_TILES_Y (KHDAYS_FRAME_H / ONE_TILE)
-#define ONE_READS 64
 typedef struct OneReads {
     int count[2]; /* -1: the screen composed whole (a shape's numbers not usable, or too many parts) */
     int rect[2][ONE_READS][4];
@@ -1896,18 +1921,58 @@ static int finer_than_ds(const KhdaysFramePackage *p)
 
 /* The one-screen picture's texels in two sets of parts (x0, y0, x1, y1, texels): those a shape can reach, and
  * the rest, which are the 3D or the backdrop alone and need no shape looked at -- most of a field's picture.
- * On the picture's 8 x 8 tiles (whole dispatch groups), each tile in one set, as one_reads' parts. */
+ * On the picture's 8 x 8 tiles (whole dispatch groups), each tile in one set, as one_reads' parts. The first
+ * set's parts each with the shapes reaching them (onescreen.hlsl reach_low: each shape looked at costs a texel
+ * its words, read one by one), or with every shape when those parts are too many. */
 #define COVER_TILES_X 512
 #define COVER_TILES_Y 160
 #define COVER_PARTS 96
 typedef struct OneCovers {
     int count[2]; /* [0] the texels a shape can reach, [1] the rest; -1: the picture in one piece */
     int rect[2][COVER_PARTS][4];
+    uint64_t reach[2][COVER_PARTS]; /* a bit a shape; the 64th and after all in the last */
 } OneCovers;
+
+/* The runs of tiles with the same shapes joined into parts; 0 when they are too many. */
+static int cover_parts(uint64_t (*marked)[COVER_TILES_X], int tiles_x, int tiles_y, OneCovers *out)
+{
+    SDL_zerop(out);
+    for (int ty = 0; ty < tiles_y; ++ty) {
+        int tx = 0;
+        while (tx < tiles_x) {
+            const uint64_t reach = marked[ty][tx];
+            const int set = reach != 0 ? 0 : 1;
+            int end = tx, joined = 0;
+            while (end < tiles_x && marked[ty][end] == reach) {
+                ++end;
+            }
+            for (int k = 0; k < out->count[set] && !joined; ++k) {
+                int *r = out->rect[set][k];
+                if (r[3] == ty * 8 && r[0] == tx * 8 && r[2] == end * 8 && out->reach[set][k] == reach) {
+                    r[3] += 8; /* the part above, as wide, ends where this run starts: grown down */
+                    joined = 1;
+                }
+            }
+            if (!joined && out->count[set] == COVER_PARTS) {
+                return 0;
+            }
+            if (!joined) {
+                int *r = out->rect[set][out->count[set]];
+                out->reach[set][out->count[set]++] = reach;
+                r[0] = tx * 8;
+                r[1] = ty * 8;
+                r[2] = end * 8;
+                r[3] = (ty + 1) * 8;
+            }
+            tx = end;
+        }
+    }
+    return 1;
+}
 
 static void one_covers(const KhdaysOneScreenDraw *one, int scale, int width, int height, OneCovers *out)
 {
-    static unsigned char marked[COVER_TILES_Y][COVER_TILES_X];
+    static uint64_t marked[COVER_TILES_Y][COVER_TILES_X];
     const int tiles_x = (width + 7) / 8, tiles_y = (height + 7) / 8;
     SDL_zerop(out);
     if (tiles_x > COVER_TILES_X || tiles_y > COVER_TILES_Y || tiles_x <= 0 || tiles_y <= 0) {
@@ -1915,7 +1980,7 @@ static void one_covers(const KhdaysOneScreenDraw *one, int scale, int width, int
         return;
     }
     for (int ty = 0; ty < tiles_y; ++ty) {
-        memset(marked[ty], 0, (size_t)tiles_x);
+        memset(marked[ty], 0, (size_t)tiles_x * sizeof(marked[ty][0]));
     }
     for (int i = 0; i < one->shape_count; ++i) {
         const uint32_t *w = one->shapes + (size_t)i * KO_WORDS;
@@ -1940,36 +2005,21 @@ static void one_covers(const KhdaysOneScreenDraw *one, int scale, int width, int
             r1 = (int)clamp_dots(SDL_ceilf(SDL_max(y1, y2) * (float)scale) + 1.0f, (float)(height - 1)) / 8;
         }
         for (int ty = r0; ty <= r1; ++ty) {
-            memset(&marked[ty][c0], 1, (size_t)(c1 - c0 + 1));
+            for (int tx = c0; tx <= c1; ++tx) {
+                marked[ty][tx] |= (uint64_t)1 << (i < 63 ? i : 63);
+            }
         }
     }
+    if (cover_parts(marked, tiles_x, tiles_y, out)) {
+        return;
+    }
     for (int ty = 0; ty < tiles_y; ++ty) {
-        int tx = 0;
-        while (tx < tiles_x) {
-            const int set = marked[ty][tx] ? 0 : 1;
-            int end = tx, joined = 0;
-            while (end < tiles_x && (marked[ty][end] ? 0 : 1) == set) {
-                ++end;
-            }
-            for (int k = 0; k < out->count[set] && !joined; ++k) {
-                int *r = out->rect[set][k];
-                if (r[3] == ty * 8 && r[0] == tx * 8 && r[2] == end * 8) {
-                    r[3] += 8; /* the part above, as wide, ends where this run starts: grown down */
-                    joined = 1;
-                }
-            }
-            if (!joined && out->count[set] == COVER_PARTS) {
-                out->count[0] = out->count[1] = -1; /* too many: in one piece */
-                return;
-            } else if (!joined) {
-                int *r = out->rect[set][out->count[set]++];
-                r[0] = tx * 8;
-                r[1] = ty * 8;
-                r[2] = end * 8;
-                r[3] = (ty + 1) * 8;
-            }
-            tx = end;
+        for (int tx = 0; tx < tiles_x; ++tx) {
+            marked[ty][tx] = marked[ty][tx] != 0 ? ~(uint64_t)0 : 0;
         }
+    }
+    if (!cover_parts(marked, tiles_x, tiles_y, out)) {
+        out->count[0] = out->count[1] = -1; /* too many: in one piece */
     }
 }
 
@@ -2096,6 +2146,7 @@ static struct {
     uint32_t sent_bytes, sent_room;
     KeptHow how;
 } kept[2];
+static int sent_changed[2]; /* what the card was sent for the engine differed from the picture before (cpu_screen) */
 
 static void forget_kept(void)
 {
@@ -2109,6 +2160,7 @@ static void kept_sent(int e, const uint8_t *bytes, uint32_t n)
         return;
     }
     kept[e].stale = 1;
+    sent_changed[e] = 1;
     if (n > kept[e].sent_room) {
         uint8_t *grown = (uint8_t *)SDL_realloc(kept[e].sent, n);
         if (grown == NULL) {
@@ -2191,6 +2243,361 @@ static int kept_screen(const KhdaysFramePackage *p, int e, const Compose2dParams
     kept[e].stale = 0;
     kept[e].how = now;
     return 0;
+}
+
+/* --- The 2D composed on the CPU (cpu_2d.h) ------------------------------------------------------ */
+
+static int cpu_2d = -1; /* khdays_gfx_render_set_cpu_2d */
+#define CPU_IMAGES_MOST 32 /* rewritten pictures held still at once */
+static SDL_GPUComputePipeline *records_pipeline;
+static SDL_GPUBuffer *cpu_records[2];
+static uint32_t cpu_records_bytes[2];
+static SDL_GPUTransferBuffer *cpu_upload[2];
+static uint32_t cpu_upload_bytes[2];
+
+/* records2d.hlsl's constant buffer, register for register. */
+typedef struct Records2dParams {
+    uint32_t dots_w, dots_h, from_x, from_y, columns, desc_flags, desc_blend, desc_coef;
+    uint32_t desc_master, desc_backdrop, desc_hofs3d, desc_wide;
+} Records2dParams;
+
+void khdays_gfx_render_set_cpu_2d(int on)
+{
+    const char *asked = SDL_getenv("KHDAYS_CPU_2D");
+    cpu_2d = asked != NULL ? SDL_atoi(asked) != 0 : on != 0;
+}
+
+/* The elements' pictures by their ids, as they show: set for those of the screen being composed (cpu_screen). */
+static const uint32_t **cpu_images;
+static uint32_t cpu_image_count;
+
+static const uint32_t *cpu_texels(uint32_t image)
+{
+    return image < cpu_image_count ? cpu_images[image] : NULL;
+}
+
+/* Finds picture `id` for cpu_texels, `changed` another number when it changed; 0 when it is the card's alone. */
+static int cpu_image(uint32_t id, uint32_t *changed)
+{
+    const KhdaysTextureReplacement *r;
+    if (id >= cpu_image_count) {
+        const uint32_t count = (uint32_t)khdays_textures_replacements();
+        const uint32_t **grown =
+            id < count ? (const uint32_t **)SDL_realloc((void *)cpu_images, sizeof(*cpu_images) * count) : NULL;
+        if (grown == NULL) {
+            return 0;
+        }
+        SDL_memset((void *)(grown + cpu_image_count), 0, sizeof(*cpu_images) * (count - cpu_image_count));
+        cpu_images = grown;
+        cpu_image_count = count;
+    }
+    if (khdays_sequence_gpu_drew(id)) {
+        cpu_images[id] = khdays_sequence_gpu_texels(id, changed);
+        *changed |= 0x80000000u;
+    } else {
+        r = khdays_textures_replacement((int)id);
+        cpu_images[id] = r != NULL ? r->rgba : NULL;
+        *changed = khdays_textures_version((int)id);
+    }
+    return cpu_images[id] != NULL;
+}
+
+static int cpu_buffers(int e, uint32_t bytes, int with_records)
+{
+    if (bytes > cpu_upload_bytes[e]) {
+        SDL_GPUTransferBufferCreateInfo info;
+        SDL_ReleaseGPUTransferBuffer(device, cpu_upload[e]);
+        SDL_zero(info);
+        info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        info.size = bytes + bytes / 2u;
+        cpu_upload[e] = SDL_CreateGPUTransferBuffer(device, &info);
+        cpu_upload_bytes[e] = cpu_upload[e] != NULL ? info.size : 0u;
+    }
+    return cpu_upload[e] != NULL && (!with_records || ensure_buffer(&cpu_records[e], &cpu_records_bytes[e], bytes));
+}
+
+static void cpu_close(void)
+{
+    khdays_cpu_2d_close();
+    for (int e = 0; e < 2; ++e) {
+        if (cpu_records[e] != NULL)
+            SDL_ReleaseGPUBuffer(device, cpu_records[e]);
+        if (cpu_upload[e] != NULL)
+            SDL_ReleaseGPUTransferBuffer(device, cpu_upload[e]);
+        cpu_records[e] = NULL;
+        cpu_upload[e] = NULL;
+        cpu_records_bytes[e] = cpu_upload_bytes[e] = 0u;
+        cpu_kept[e].ok = 0;
+    }
+    if (records_pipeline != NULL)
+        SDL_ReleaseGPUComputePipeline(device, records_pipeline);
+    records_pipeline = NULL;
+}
+
+/* KHDAYS_PERF: why engine e's screen is the card's all the same, when the reason changes. Gives 0, cpu_screen's no. */
+static int cpu_left(int e, const char *why, uint32_t id)
+{
+    static const char *said[2];
+    static uint32_t said_id[2];
+    if ((said[e] != why || said_id[e] != id) && SDL_getenv("KHDAYS_PERF") != NULL) {
+        const char *name = id != 0u ? khdays_textures_name((int)id - 1) : NULL;
+        fprintf(stderr, "host: engine %c's 2D composed on the card: %s%s%s\n", e == 0 ? 'A' : 'B', why,
+                id != 0u ? " " : "", id == 0u ? "" : name != NULL ? name : "(no name)");
+    }
+    said[e] = why;
+    said_id[e] = id;
+    return 0;
+}
+
+/* The pictures engine e's tiles come from (the package's hd2d), by the ids its words give, and those ids; how many
+ * there are, or -1 when one can't be read here. */
+static int cpu_sheets(const KhdaysFramePackage *p, int e, KhdaysRecordsSheet *sheets, int *ids)
+{
+    static uint8_t listed[KHDAYS_RECORDS_SHEETS];
+    const size_t from = (size_t)(e == 0 ? KHDAYS_2D_ABG : KHDAYS_2D_BBG) * KHDAYS_FRAME_HD2D_PAGE_WORDS;
+    const size_t to = (size_t)(e == 0 ? KHDAYS_2D_BBG : KHDAYS_2D_ABGEXT) * KHDAYS_FRAME_HD2D_PAGE_WORDS;
+    int n = 0;
+    SDL_zeroa(listed);
+    for (size_t i = from; i < to; ++i) {
+        const uint32_t id = (p->hd2d[i] >> 20) - 1u;
+        const KhdaysTextureReplacement *r;
+        if (p->hd2d[i] >> 20 == 0u || listed[id]) {
+            continue;
+        }
+        r = khdays_textures_replacement((int)id);
+        sheets[id].texels = khdays_gpu_hd_texels(id, &sheets[id].info);
+        if (r == NULL || sheets[id].texels == NULL || khdays_sequence_gpu_drew(id)) {
+            return -1;
+        }
+        sheets[id].width = (uint32_t)r->width;
+        sheets[id].height = (uint32_t)r->height;
+        listed[id] = 1;
+        ids[n++] = (int)id;
+    }
+    return n;
+}
+
+/* Engine `e`'s screen composed by the CPU, the card's 3D (`io`: the screen, then the 3D's targets and the HUD's as
+ * compose2d.hlsl takes them) put in by records2d.hlsl. 0: not by the CPU, nothing done; the card composes it. */
+static int cpu_screen(SDL_GPUCommandBuffer *cmd, const KhdaysFramePackage *p, int e, const Compose2dParams *cp,
+                      int (*parts)[4], int part_count, const SDL_GPUStorageTextureReadWriteBinding io[7])
+{
+    static const int area_to[AREAS - 1] = {KHDAYS_AREA_ABG,    KHDAYS_AREA_AOBJ,    KHDAYS_AREA_BBG,    KHDAYS_AREA_BOBJ,
+                                           KHDAYS_AREA_ABGEXT, KHDAYS_AREA_AOBJEXT, KHDAYS_AREA_BBGEXT, KHDAYS_AREA_BOBJEXT};
+    static KhdaysVramPages pages;
+    static int reading[CPU_IMAGES_MOST];
+    static KhdaysRecordsSheet sheets[KHDAYS_RECORDS_SHEETS];
+    static int sheet_ids[KHDAYS_RECORDS_SHEETS];
+    int nsheets = 0;
+    const uint32_t *const d = (const uint32_t *)kept[e].sent; /* the description as the card has it, and what follows it */
+    const uint32_t count = p->elements[e].count;
+    KhdaysGfxMemory m;
+    KhdaysRecordsJob job;
+    CpuKept how;
+    const uint32_t *made = NULL;
+    size_t bytes = 0;
+    int with3d, again, nreading = 0;
+    if (cpu_2d < 0) {
+        khdays_gfx_render_set_cpu_2d(0);
+    }
+    if (!cpu_2d || reference || checked_whole() || kept[e].sent_bytes == 0 || d == NULL ||
+        part_count > ONE_READS || gpu_skip("cpu2d")) {
+        return 0;
+    }
+    with3d = khdays_gfx_records_need_3d(d);
+    if (with3d && cp->source3d != 2u) {
+        return cpu_left(e, "the 3D is not the card's", 0u);
+    }
+    SDL_zero(m);
+    if (count != 0) {
+        m.elements = d + DESC_BYTES / 4u;
+    }
+    if (d[KD_LEFT_OUT] != 0) {
+        m.left_out_cells = p->left_out_cells[e];
+        m.left_out_obj = p->left_out_obj[e];
+    }
+    if (d[KD_ELEMENTS] > count || !khdays_gfx_records_can(d, &m)) {
+        return cpu_left(e, "an element in the 3D's layer, or an odd description", 0u);
+    }
+    SDL_zero(how); /* (its padding too: compared by its bytes) */
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t *r = m.elements + (size_t)i * KE_WORDS;
+        const uint32_t id = r[KE_IMAGE];
+        uint32_t changed = 0;
+        if ((r[KE_SLOT] & KES_OVERLAY) || ((r[KE_SLOT] & KES_PICTURE) && (d[KD_FLAGS] & KDF_SPLIT))) {
+            continue; /* not drawn in the composition */
+        }
+        if (!cpu_image(id, &changed)) {
+            return cpu_left(e, "a picture only the card has:", id + 1u);
+        }
+        how.versions = how.versions * 31u + changed;
+    }
+    if (records_pipeline == NULL && with3d) {
+        static int refused;
+        if (!refused) {
+            records_pipeline = make_pipeline_rw(records2d_cs_dxil, records2d_cs_dxil_size, records2d_cs_spirv,
+                                                records2d_cs_spirv_size, records2d_cs_msl, records2d_cs_msl_size,
+                                                RECORDS2D_CS_ENTRY, 1, 5, 0, 2);
+            refused = records_pipeline == NULL;
+            if (refused) {
+                fprintf(stderr, "host: the 2D composed on the CPU: the card refused its pass (%s)\n", SDL_GetError());
+            }
+        }
+        if (records_pipeline == NULL) {
+            return 0;
+        }
+    }
+    how.scale = (int)cp->scale;
+    how.columns = screen_columns[e];
+    how.part_count = part_count;
+    memcpy(how.parts, parts, sizeof(parts[0]) * (size_t)part_count);
+    nsheets = cpu_sheets(p, e, sheets, sheet_ids);
+    if (nsheets < 0) {
+        return cpu_left(e, "a sheet of tiles only the card has", 0u);
+    }
+    for (int i = 0; i < nsheets; ++i) {
+        how.versions = how.versions * 31u + khdays_textures_version(sheet_ids[i]);
+    }
+    how.with3d = with3d;
+    again = cpu_kept[e].ok && !cpu_kept[e].stale && !sent_changed[e] && (with3d || cpu_shown[e] == screen[e]) &&
+            memcmp(&cpu_kept[e].how, &how, sizeof(how)) == 0;
+    if (!again) {
+        memset(&pages, 0, sizeof(pages));
+        for (int a = 0; a < AREAS - 1; ++a) {
+            for (int n = 0; n < area[a].pages; ++n) {
+                pages.page[area_to[a]][n] = (uint8_t *)p->mem2d + ((size_t)area[a].first + (size_t)n) * PAGE;
+            }
+        }
+        m.vram = &pages;
+        m.palette = p->palette2d;
+        m.bank[d[KD_VRAM] & 3] = p->mem2d + (size_t)KHDAYS_2D_VRAM * PAGE;
+        m.element_texels = cpu_texels;
+        SDL_zero(job);
+        job.desc = d;
+        job.memory = &m;
+        job.sprite_rows = (const uint32_t *)(kept[e].sent + kept[e].sent_bytes - SPRITE_ROW_BYTES);
+        job.scale = (int)cp->scale;
+        job.columns = screen_columns[e];
+        job.parts = (const int (*)[4])parts;
+        job.part_count = part_count;
+        if (nsheets > 0) {
+            job.hd_bg = p->hd2d + (size_t)(e == 0 ? KHDAYS_2D_ABG : KHDAYS_2D_BBG) * KHDAYS_FRAME_HD2D_PAGE_WORDS;
+            job.hd_obj = p->hd2d + (size_t)(e == 0 ? KHDAYS_2D_AOBJ : KHDAYS_2D_BOBJ) * KHDAYS_FRAME_HD2D_PAGE_WORDS;
+            job.sheets = sheets;
+        }
+        /* the pictures the runtime rewrites as it goes (a movie's): not while they are read */
+        for (uint32_t i = 0; i < count + (uint32_t)nsheets; ++i) {
+            const int id = i < count ? (int)m.elements[(size_t)i * KE_WORDS + KE_IMAGE] : sheet_ids[i - count];
+            int held = (i < count && (m.elements[(size_t)i * KE_WORDS + KE_SLOT] & KES_OVERLAY) != 0u) ||
+                       khdays_textures_version(id) == 0u;
+            for (int k = 0; k < nreading && !held; ++k) {
+                held = reading[k] == id;
+            }
+            if (!held && nreading == CPU_IMAGES_MOST) {
+                for (int k = 0; k < nreading; ++k) {
+                    khdays_textures_read_end(reading[k]);
+                }
+                return 0;
+            }
+            if (!held) {
+                khdays_textures_read_begin(id);
+                reading[nreading++] = id;
+            }
+        }
+        made = khdays_cpu_2d_compose(e, &job, &bytes);
+        for (int k = 0; k < nreading; ++k) {
+            khdays_textures_read_end(reading[k]);
+        }
+        cpu_kept[e].ok = 0;
+        if (made == NULL || !cpu_buffers(e, (uint32_t)bytes, with3d)) {
+            return 0;
+        }
+        {
+            void *mapped = SDL_MapGPUTransferBuffer(device, cpu_upload[e], true);
+            SDL_GPUCopyPass *copy;
+            if (mapped == NULL) {
+                return 0;
+            }
+            memcpy(mapped, made, bytes);
+            SDL_UnmapGPUTransferBuffer(device, cpu_upload[e]);
+            copy = SDL_BeginGPUCopyPass(cmd);
+            if (with3d) {
+                const SDL_GPUTransferBufferLocation from = {cpu_upload[e], 0};
+                const SDL_GPUBufferRegion to = {cpu_records[e], 0, (Uint32)bytes};
+                SDL_UploadToGPUBuffer(copy, &from, &to, true);
+            } else {
+                SDL_GPUTextureTransferInfo from;
+                SDL_GPUTextureRegion to;
+                SDL_zero(from);
+                from.transfer_buffer = cpu_upload[e];
+                from.pixels_per_row = cp->width;
+                from.rows_per_layer = cp->height;
+                SDL_zero(to);
+                to.texture = screen[e];
+                to.w = cp->width;
+                to.h = cp->height;
+                to.d = 1;
+                SDL_UploadToGPUTexture(copy, &from, &to, true);
+            }
+            SDL_EndGPUCopyPass(copy);
+        }
+        cpu_kept[e].ok = 1;
+        cpu_shown[e] = with3d ? NULL : screen[e];
+        cpu_kept[e].stale = sent_changed[e] = 0;
+        cpu_kept[e].how = how;
+    }
+    if (with3d) {
+        SDL_GPUStorageTextureReadWriteBinding rio[5];
+        SDL_GPUComputePass *pass;
+        Records2dParams rp;
+        SDL_zeroa(rio);
+        rio[0] = io[2];
+        rio[0].cycle = true;
+        rio[1].texture = io[0].texture;
+        rio[2].texture = io[1].texture;
+        rio[3].texture = io[3].texture;
+        rio[4].texture = io[4].texture;
+        SDL_zero(rp);
+        rp.columns = (uint32_t)screen_columns[e];
+        rp.desc_flags = d[KD_FLAGS];
+        rp.desc_blend = d[KD_BLEND];
+        rp.desc_coef = d[KD_COEF];
+        rp.desc_master = d[KD_MASTER];
+        rp.desc_backdrop = d[KD_BACKDROP];
+        rp.desc_hofs3d = d[KD_HOFS3D];
+        rp.desc_wide = d[KD_WIDE];
+        pass = SDL_BeginGPUComputePass(cmd, rio, 5, NULL, 0);
+        SDL_BindGPUComputePipeline(pass, records_pipeline);
+        SDL_BindGPUComputeStorageBuffers(pass, 0, &cpu_records[e], 1);
+        compose_params(cmd, cp);
+        for (int k = 0; k < part_count; ++k) {
+            rp.from_x = (uint32_t)parts[k][0];
+            rp.from_y = (uint32_t)parts[k][1];
+            rp.dots_w = (uint32_t)SDL_min(parts[k][2], screen_columns[e]);
+            rp.dots_h = (uint32_t)SDL_min(parts[k][3], KHDAYS_FRAME_H);
+            SDL_PushGPUComputeUniformData(cmd, 1, &rp, sizeof(rp));
+            SDL_DispatchGPUCompute(pass, ((uint32_t)(parts[k][2] - parts[k][0]) * cp->scale + 7u) / 8u,
+                                   ((uint32_t)(parts[k][3] - parts[k][1]) * cp->scale + 7u) / 8u, 1);
+        }
+        SDL_EndGPUComputePass(pass);
+    }
+    {
+        /* KHDAYS_PERF: what it took, every 300 pictures */
+        static int asked = -1, pictures[2], reused[2];
+        static float ms[2];
+        if (asked < 0) {
+            asked = SDL_getenv("KHDAYS_PERF") != NULL;
+        }
+        reused[e] += again;
+        ms[e] += again ? 0.0f : khdays_cpu_2d_ms();
+        if (asked && ++pictures[e] == 300) {
+            fprintf(stderr, "host: engine %c's 2D composed on the CPU: %.2f ms each, %d of 300 used again\n",
+                    e == 0 ? 'A' : 'B', (double)(ms[e] / (float)SDL_max(300 - reused[e], 1)), reused[e]);
+            pictures[e] = reused[e] = 0;
+            ms[e] = 0.0f;
+        }
+    }
+    return 1;
 }
 
 /* The 3D read between its texels where the 2D is drawn finer than it (khdays_gfx_render_set_smooth_3d). */
@@ -2415,6 +2822,8 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
         const int of_b = a == BBG || a == BOBJ || a == BBGEXT || a == BOBJEXT;
         kept[0].stale |= !of_b;
         kept[1].stale |= !of_a;
+        cpu_kept[0].stale |= !of_b;
+        cpu_kept[1].stale |= !of_a;
     }
     valid = 1;
     size = fixed + shop_bytes + (uint32_t)nchanged * PAGE + (uint32_t)nhd * HD2D_PAGE;
@@ -2816,6 +3225,20 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
         in[5] = memory[VRAM];
         in[6] = layer3d;
         in[7] = khdays_gpu_hd_buffer();
+        SDL_zeroa(io);
+        io[0].texture = e == 0 && raster ? color3d : dummy3d[0]; /* read only: the 3D pass's output, not cycled */
+        io[1].texture = e == 0 && raster ? attr3d : dummy3d[1];
+        io[2].texture = screen[e];
+        io[2].cycle = true;
+        io[3].texture = e == 0 && hud ? hud_color : dummy_hud[0]; /* read only */
+        io[4].texture = e == 0 && hud ? hud_attr : dummy_hud[1];
+        io[5].texture = layers1x[e]; /* read only */
+        io[6].texture = pre2d[e];
+        if (cpu_screen(cmd, p, e, &cp, parts, part_count, io)) {
+            gpu_split(device, &cmd, e == 0 ? "cpu 2d A" : "cpu 2d B");
+            continue;
+        }
+        cpu_shown[e] = NULL; /* (the card draws it) */
         if (!gpu_skip("layers")) {
             /* each layer's colour at each DS pixel, looked up once for the N x N output pixels */
             Layers2dParams lp;
@@ -2853,15 +3276,6 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
             }
             cp.layers1x_rows = KHDAYS_FRAME_H;
         }
-        SDL_zeroa(io);
-        io[0].texture = e == 0 && raster ? color3d : dummy3d[0]; /* read only: the 3D pass's output, not cycled */
-        io[1].texture = e == 0 && raster ? attr3d : dummy3d[1];
-        io[2].texture = screen[e];
-        io[2].cycle = true;
-        io[3].texture = e == 0 && hud ? hud_color : dummy_hud[0]; /* read only */
-        io[4].texture = e == 0 && hud ? hud_attr : dummy_hud[1];
-        io[5].texture = layers1x[e]; /* read only */
-        io[6].texture = pre2d[e];
         /* A weaker card's one-screen sources, and its screens without the 3D in them (a menu's two screens)
          * (khdays_gfx_render_set_coarse_2d): a thread a DS pixel, its colour
          * given to its N x N output pixels, so the card composes a quarter of the pixels at 2x. The DS's own
@@ -3262,6 +3676,7 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
                 covers.rect[0][0][0] = covers.rect[0][0][1] = 0;
                 covers.rect[0][0][2] = (int)op.width;
                 covers.rect[0][0][3] = (int)op.height;
+                covers.reach[0][0] = ~(uint64_t)0;
             }
             for (int set = 0; set < 2; ++set) {
                 if (covers.count[set] == 0) {
@@ -3272,6 +3687,8 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
                 op.shape_count = set == 1 ? 0u : shape_count;
                 for (int k = 0; k < covers.count[set]; ++k) {
                     const int *r = covers.rect[set][k];
+                    op.reach_low = (uint32_t)covers.reach[set][k];
+                    op.reach_high = (uint32_t)(covers.reach[set][k] >> 32);
                     op.origin_x = (uint32_t)r[0];
                     op.origin_y = (uint32_t)r[1];
                     SDL_PushGPUComputeUniformData(cmd, 0, &op, sizeof(op));

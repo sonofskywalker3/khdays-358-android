@@ -150,8 +150,16 @@ int khdays_gpu_hd_open(SDL_GPUDevice *d)
     return 1;
 }
 
+/* (khdays_gpu_hd_texels) */
+#define COPIES_MOST 4096u /* the pictures a 2D tile can name */
+static uint32_t *copies_of[COPIES_MOST];
+
 void khdays_gpu_hd_close(void)
 {
+    for (uint32_t id = 0; id < COPIES_MOST; ++id) {
+        SDL_free(copies_of[id]);
+        copies_of[id] = NULL;
+    }
     if (device == NULL) {
         return;
     }
@@ -533,6 +541,34 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r, uint8_t *out)
         }
     }
     khdays_textures_read_end((int)id);
+}
+
+const uint32_t *khdays_gpu_hd_texels(uint32_t id, uint32_t *info)
+{
+    const KhdaysTextureReplacement *r =
+        id < (uint32_t)khdays_textures_replacements() ? khdays_textures_replacement((int)id) : NULL;
+    if (r == NULL || r->rgba == NULL) {
+        return NULL;
+    }
+    *info = r->info & ~KHDAYS_REPLACEMENT_ON_DEMAND;
+    if (!has_smaller(id, r)) {
+        return r->rgba;
+    }
+    if (id >= COPIES_MOST) {
+        return NULL;
+    }
+    if (copies_of[id] == NULL) {
+        const size_t bytes = (size_t)r->width * (size_t)r->height * 4u;
+        uint8_t *const to = (uint8_t *)SDL_malloc((size_t)words_of(id, r) * 4u);
+        if (to == NULL) {
+            return NULL;
+        }
+        SDL_memcpy(to, r->rgba, bytes);
+        make_smaller((const uint8_t *)r->rgba, (uint32_t)r->width, (uint32_t)r->height, to + bytes);
+        copies_of[id] = (uint32_t *)to;
+    }
+    *info |= SMALLER;
+    return copies_of[id];
 }
 
 static void say_full(const char *what)
