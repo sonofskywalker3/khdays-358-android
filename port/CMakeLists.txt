@@ -1067,6 +1067,11 @@ add_test(NAME khdays-camp-memory COMMAND khdays-camp-memory-test)
 add_executable(khdays-scenes-test tests/scenes_test.c runtime/movies/scene_map.c)
 target_compile_options(khdays-scenes-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-scenes COMMAND khdays-scenes-test)
+# The call through an address several enemy overlays share (prepare.py's thunks): the class loaded
+# there last answers it (Pete's capture, 020cc5a8: PETE_REPORT.md).
+add_executable(khdays-overlays-dispatch-test tests/overlays_dispatch_test.c runtime/core/overlays.c)
+target_compile_options(khdays-overlays-dispatch-test PRIVATE /W4 /std:c17)
+add_test(NAME khdays-overlays-dispatch COMMAND khdays-overlays-dispatch-test)
 # The Stop magic (runtime/battle/): its data file as compiled in, the records, the hold and the stored damage.
 add_executable(khdays-stop-magic-test tests/stop_magic_test.c runtime/battle/stop_data.c runtime/battle/stop_hold.c
                "${CMAKE_CURRENT_BINARY_DIR}/stop_magic_text.c")

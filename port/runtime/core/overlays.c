@@ -142,14 +142,23 @@ int khdays_overlay_size(int id)
     return id >= 0 && id < count ? (int)overlays[id].size : -1;
 }
 
-/* The overlay loaded at `address`, or -1. */
+/* The overlay loaded at `address`, or -1: the one loaded there last. A moved enemy overlay is at
+ * its DS home too -- the address the game's calls and data still hold for it (its functions listed
+ * there, prepare.py's shared_function_rows) -- so a call through one finds the loaded class. */
 int khdays_overlay_at(u32 address)
 {
     int best = -1;
     for (int n = 0; n < count; ++n) {
-        if (overlays[n].loaded && overlays[n].start <= address && address < overlays[n].end &&
-            (best < 0 || overlays[n].loaded > overlays[best].loaded)) {
-            best = n;
+        u32 home;
+        if (!overlays[n].loaded) {
+            continue;
+        }
+        home = (n >= KHDAYS_ENEMY_OVERLAY_FIRST && n <= KHDAYS_ENEMY_OVERLAY_LAST) ? khdays_rom_overlay_home(n) : 0;
+        if ((overlays[n].start <= address && address < overlays[n].end) ||
+            (home != 0 && home <= address && address < home + (overlays[n].end - overlays[n].start))) {
+            if (best < 0 || overlays[n].loaded > overlays[best].loaded) {
+                best = n;
+            }
         }
     }
     return best;
@@ -230,12 +239,21 @@ void *khdays_native_at(u32 address)
         }
     }
     /* the DS's address of a moved enemy overlay's function (a call through an address overlays share there,
-     * prepare.py's thunks; a static initializer the ROM's image lists): the loaded one's, at its place now */
-    for (int n = KHDAYS_ENEMY_OVERLAY_FIRST; n <= KHDAYS_ENEMY_OVERLAY_LAST && n < count; ++n) {
-        const u32 home = khdays_rom_overlay_home(n);
-        if (home != 0 && overlays[n].loaded && home <= address &&
-            address < home + (overlays[n].end - overlays[n].start)) {
-            return khdays_native_at(overlays[n].start + (address - home));
+     * prepare.py's thunks; a static initializer the ROM's image lists): the loaded one's, at its place now --
+     * the one loaded there last, as a call into a shared column runs on the DS (khdays_overlay_at) */
+    {
+        int best = -1;
+        u32 home = 0;
+        for (int n = KHDAYS_ENEMY_OVERLAY_FIRST; n <= KHDAYS_ENEMY_OVERLAY_LAST && n < count; ++n) {
+            const u32 h = khdays_rom_overlay_home(n);
+            if (h != 0 && overlays[n].loaded && h <= address && address < h + (overlays[n].end - overlays[n].start) &&
+                (best < 0 || overlays[n].loaded > overlays[best].loaded)) {
+                best = n;
+                home = h;
+            }
+        }
+        if (best >= 0) {
+            return khdays_native_at(overlays[best].start + (address - home));
         }
     }
     return NULL;
