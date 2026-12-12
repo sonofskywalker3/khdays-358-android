@@ -85,3 +85,13 @@ the same groups and the loop go on from the frame they were at, not from their
 start: a loop's first frame can be far from the one on show (the new game's
 selected button's glow). The clips' clock is the game's VBlanks, 60 a second,
 whether or not the game's picture changes.
+
+How it is drawn: an animated picture with nothing else in it (the title and its
+menus: no shape, `hide3d all`) goes to the card as quads, one a piece, at the
+size the window shows it (`host/render/gpu_pieces.c`, `shaders/pieces.hlsl`).
+Anything else, or a card that refuses that, has it worked out texel by texel
+with the rest of the picture (`shaders/onescreen.hlsl` `animated_at`), at a
+whole scale of the DS's, then shrunk. The two agree within 3 of 255 (the
+`khdays-gpu-pieces` test). On an Adreno 610 (Retroid Pocket Duo Lite, the
+picture at 1440x1080) the title took 125 ms a picture texel by texel, 8 a
+second; as quads it holds some 55 to 60.

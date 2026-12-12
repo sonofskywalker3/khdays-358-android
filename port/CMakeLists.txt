@@ -552,6 +552,12 @@ target_link_libraries(khdays-gpu-hd-test PRIVATE SDL3::SDL3)
 target_compile_options(khdays-gpu-hd-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-gpu-hd COMMAND khdays-gpu-hd-test)
 set_tests_properties(khdays-gpu-hd PROPERTIES SKIP_RETURN_CODE 77)
+# an animated picture's quads against the picture worked out texel by texel (needs a card)
+add_executable(khdays-gpu-pieces-test tests/gpu_pieces_test.c host/render/gpu_pieces.c)
+target_link_libraries(khdays-gpu-pieces-test PRIVATE SDL3::SDL3)
+target_compile_options(khdays-gpu-pieces-test PRIVATE /W4 /std:c17)
+add_test(NAME khdays-gpu-pieces COMMAND khdays-gpu-pieces-test)
+set_tests_properties(khdays-gpu-pieces PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(khdays-kh2-sequence-viewer tools/kh2_sequence_viewer.cpp host/render/png_io.c)
 target_include_directories(khdays-kh2-sequence-viewer PRIVATE "${stb_SOURCE_DIR}")
@@ -777,6 +783,7 @@ target_sources(khdays-native PRIVATE
     host/render/auto_quality.c            # Auto: the screens' scales measured, the watch over play
     host/render/gpu_raster3d.c
     host/render/gpu_native3d.c
+    host/render/gpu_pieces.c              # an animated picture (the HD title) drawn as quads
     host/render/gfx_render.c
     host/render/kh2_sequence_gpu.c
     host/render/onescreen.c               # the one picture's situation and composition
@@ -1391,7 +1398,7 @@ add_test(NAME khdays-sound COMMAND khdays-sound-test "${KHDAYS_ARM7_BIN_FIRST}")
 # Recorded frame packages (KHDAYS_RECORD_FRAMES, in saves/frames: the
 # player's game data, never in the repository) checked against the pictures
 # the game showed; skipped without recordings.
-add_executable(khdays-render-test tests/render_test.c host/render/gfx_render.c host/render/two_screens.c host/render/gpu_raster3d.c host/render/gpu_native3d.c host/render/gpu_hd.c host/render/kh2_sequence_gpu.c runtime/display/frame_package.c)
+add_executable(khdays-render-test tests/render_test.c host/render/gfx_render.c host/render/gpu_pieces.c host/render/two_screens.c host/render/gpu_raster3d.c host/render/gpu_native3d.c host/render/gpu_hd.c host/render/kh2_sequence_gpu.c runtime/display/frame_package.c)
 target_link_libraries(khdays-render-test PRIVATE khdays-gpu khdays-gfx SDL3::SDL3)
 target_compile_options(khdays-render-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-render COMMAND khdays-render-test "${CMAKE_CURRENT_SOURCE_DIR}/../saves/frames")

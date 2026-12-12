@@ -1191,7 +1191,8 @@ static int layer_of(const KhdaysG3dList *list, int hud, KhdaysG3dList *out)
 }
 
 /* KHDAYS_GPU_TIME: the 3D's work so far submitted and waited for, after the card is idle, its time said every
- * 120 (as gfx_render.c's passes); a new command buffer for the rest. The whole is slower so, each step alone. */
+ * 120 or as asked (as gfx_render.c's passes); a new command buffer for the rest. The whole is slower so, each
+ * step alone. */
 static void time_step(SDL_GPUCommandBuffer **cmd, const char *label)
 {
     static const char *labels[12];
@@ -1200,7 +1201,9 @@ static void time_step(SDL_GPUCommandBuffer **cmd, const char *label)
     SDL_GPUFence *fence;
     Uint64 t0;
     int k = 0;
-    if (SDL_getenv("KHDAYS_GPU_TIME") == NULL || *cmd == NULL) {
+    const char *asked = SDL_getenv("KHDAYS_GPU_TIME");
+    const int every = asked != NULL && SDL_atoi(asked) > 1 ? SDL_atoi(asked) : 120;
+    if (asked == NULL || *cmd == NULL) {
         return;
     }
     while (k < 11 && labels[k] != NULL && SDL_strcmp(labels[k], label) != 0) {
@@ -1215,7 +1218,7 @@ static void time_step(SDL_GPUCommandBuffer **cmd, const char *label)
         SDL_ReleaseGPUFence(device, fence);
     }
     total[k] += (double)(SDL_GetTicksNS() - t0) / 1e6;
-    if (++count[k] == 120) {
+    if (++count[k] >= every) {
         fprintf(stderr, "gpu time: 3D %s %.2f ms on average\n", label, total[k] / count[k]);
         total[k] = 0.0;
         count[k] = 0;

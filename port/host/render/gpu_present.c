@@ -1172,8 +1172,10 @@ static void check_savings(const KhdaysFramePackage *p, int scale, int scale_b, i
         const char *gfx = SDL_getenv("KHDAYS_GFX");
         asked = gfx != NULL && SDL_strcmp(gfx, "savings") == 0;
     }
-    if (!asked || p->capture) {
-        return; /* (a display capture's bank is not taken the same way twice: gfx_render.c plan_capture) */
+    if (!asked || p->capture || (one != NULL && khdays_gfx_render_drew_quads())) {
+        /* (a display capture's bank is not taken the same way twice: gfx_render.c plan_capture; a picture drawn as
+         * quads is not made at the same size: tests/gpu_pieces_test.c compares those) */
+        return;
     }
     for (int k = 0; k < count_of; ++k) {
         fast[k] = khdays_gfx_render_read(one != NULL ? 2 : k, &w[k], &h[k]);
@@ -2313,12 +2315,13 @@ static void present_now(const KhdaysFramePackage *p, int first)
         if (p->situation.taken) {
             SDL_SetAtomicInt(&auto_mission, p->situation.mission);
         }
-        /* A picture only (an HD backdrop with `hide3d all` and none of the DS's screens in it: the title):
-         * made at the smallest whole scale that covers the window, then shrunk to its pixels. The
+        /* A picture only (an HD backdrop with `hide3d all` and none of the DS's screens in it: the title).
+         * An animated one is drawn as quads at the window's own pixels, whatever the scale (gpu_pieces.h); else
+         * it is made at the smallest whole scale that covers the window, then shrunk to its pixels. The
          * antialiasing is for the 3D's edges, and neither the DS's 3D nor its 2D shows in it: at the
          * window's 5x times 4x antialiasing the Thor's card took a second a picture. */
         const int picture_only = picture && one.backdrop != NULL && one.hide3d_all && one.shape_count == 0;
-        if (picture_only) {
+        if (picture_only && !khdays_gfx_render_draws_quads(p, &one)) {
             n = (int)SDL_ceilf(shown_scale() - 0.01f);
             n = n < 1 ? 1 : n;
         }

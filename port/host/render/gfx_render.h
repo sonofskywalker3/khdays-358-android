@@ -66,6 +66,10 @@ typedef struct KhdaysOneScreenDraw {
  * `scale_b`) and the 3D at `scale3d` (with `raster`, as wide as one->columns). */
 int khdays_gfx_render_draw_one(const KhdaysFramePackage *package, int scale, int scale_b, int scale3d, int raster,
                                const KhdaysOneScreenDraw *one);
+/* Whether khdays_gfx_render_draw_one draws `one` as quads (gpu_pieces.h): an animated picture alone, as sharp as
+ * the size shown (khdays_gfx_render_set_shown) whatever `scale` is. Whether the last picture was drawn so. */
+int khdays_gfx_render_draws_quads(const KhdaysFramePackage *package, const KhdaysOneScreenDraw *one);
+int khdays_gfx_render_drew_quads(void);
 
 /* Tests: 1, each pixel looks at every sprite (as KHDAYS_SPRITE_ROWS=all), 0 only at those its row
  * lists (the default). */

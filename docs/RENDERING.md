@@ -510,8 +510,10 @@ themselves, so compare with a run that has both settings off);
 the time preparing the 3D took); `KHDAYS_SPRITE_ROWS=all` (every pixel of the
 port's 2D looks at all 128 sprites, instead of only those `gfx_render.c` lists
 for its row: the same picture, slower); `KHDAYS_GPU_TIME` (each pass submitted
-apart and waited for, its time said every 120); `KHDAYS_GPU_SKIP=a,b` (passes
-left out: `2da`, `2db`, `layers`, `rows`, `one`, `3d`, `finish`, `shrink`) and
+apart and waited for, its time said every 120, or every N with
+`KHDAYS_GPU_TIME=N`); `KHDAYS_GPU_SKIP=a,b` (passes
+left out: `2da`, `2db`, `layers`, `rows`, `one`, `3d`, `finish`, `shrink`;
+`quads`: the animated pictures worked out texel by texel) and
 `KHDAYS_GPU_DROP=bg0,..,bg3,el` (layers or the elements left out), to measure
 what each costs -- the picture is then wrong; `KHDAYS_GPU_PROBE=1..4` (the
 rasterizer without its plot, untextured, with the row test alone, or with

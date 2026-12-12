@@ -9,6 +9,7 @@
 #include "two_screens.h"
 #include "../../runtime/display/frame_package.h"
 #include "generated/capture_cs.h"
+#include "gpu_pieces.h"
 #include "generated/compose2d_cs.h"
 #include "generated/compose2d_sparse_cs.h"
 #if defined(__ANDROID__)
@@ -149,7 +150,8 @@ static uint32_t hd2d_version[KHDAYS_FRAME_HD2D_PAGES]; /* the change counts of t
 static uint32_t desc_bytes[2];
 
 /* KHDAYS_GPU_SKIP=a,b: passes not dispatched, to measure what each costs (the picture is then wrong) */
-/* KHDAYS_GPU_TIME: each submission waited for, after the card is idle, and its time said every 120 */
+/* KHDAYS_GPU_TIME: each submission waited for, after the card is idle, and its time said every 120, or every n
+ * with a value of 2 or more (KHDAYS_GPU_TIME=10: a card that makes a picture a second) */
 #define GPU_TIME_LABELS 32
 static int gpu_submit_timed(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd, const char *label)
 {
@@ -160,7 +162,9 @@ static int gpu_submit_timed(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd, const
     SDL_GPUFence *fence;
     Uint64 t0;
     int k = 0;
-    if (SDL_getenv("KHDAYS_GPU_TIME") == NULL) {
+    const char *asked = SDL_getenv("KHDAYS_GPU_TIME");
+    const int every = asked != NULL && SDL_atoi(asked) > 1 ? SDL_atoi(asked) : 120;
+    if (asked == NULL) {
         return SDL_SubmitGPUCommandBuffer(cmd);
     }
     while (k < GPU_TIME_LABELS - 1 && labels[k] != NULL && SDL_strcmp(labels[k], label) != 0) {
@@ -176,7 +180,7 @@ static int gpu_submit_timed(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd, const
     SDL_WaitForGPUFences(dev, true, &fence, 1);
     SDL_ReleaseGPUFence(dev, fence);
     total_ms[k] += (double)(SDL_GetTicksNS() - t0) / 1e6;
-    if (++count[k] == 120) {
+    if (++count[k] >= every) {
         fprintf(stderr, "gpu time: %s %.2f ms on average\n", label, total_ms[k] / count[k]);
         total_ms[k] = 0.0;
         count[k] = 0;
@@ -461,6 +465,12 @@ static SDL_GPUComputePipeline *shrinker;
 static float shown; /* the window's pixels a DS pixel; 0: as made */
 static Shrunk shrunk_screen[2], shrunk_picture;
 static int screens_shrunk[2], picture_shrunk;   /* the last draw's were (each screen's apart) */
+/* An animated picture alone drawn as quads instead (gpu_pieces.h): whether the last one was, its DS columns and
+ * its wrapping (of which texture) */
+static int quads_drawn, quads_columns;
+static SDL_Texture *quads_wrapped;
+static SDL_Renderer *quads_for;
+static SDL_GPUTexture *quads_of;
 static uint32_t version[KHDAYS_FRAME_2D_PAGES]; /* the change counts of the card's copy */
 static int valid;
 /* The Moogle Shop's screens composed apart (khdays_gfx_render_shop): by screen (0 the upper) and variant, the
@@ -1037,6 +1047,7 @@ int khdays_gfx_render_open(SDL_GPUDevice *d)
     layer3d = make_buffer(KHDAYS_FRAME_PIXELS * 4);
     ok = ok && layer3d != NULL && khdays_gpu_hd_open(d);
     ok = ok && khdays_sequence_gpu_open(d);
+    (void)khdays_gpu_pieces_open(d); /* (without it onescreen.hlsl draws the animated pictures) */
     valid = 0;
     if (!ok) {
         char why[256];
@@ -1128,6 +1139,13 @@ void khdays_gfx_render_close(void)
     if (device == NULL) {
         return;
     }
+    if (quads_wrapped != NULL)
+        SDL_DestroyTexture(quads_wrapped);
+    quads_wrapped = NULL;
+    quads_for = NULL;
+    quads_of = NULL;
+    quads_drawn = 0;
+    khdays_gpu_pieces_close();
     drop_screens();
     drop_shop();
     drop_shrunk(&shrunk_screen[0]);
@@ -2172,6 +2190,80 @@ static int kept_screen(const KhdaysFramePackage *p, int e, const Compose2dParams
 /* The 3D read between its texels where the 2D is drawn finer than it (khdays_gfx_render_set_smooth_3d). */
 static int smooth3d;
 
+/* The images the port's own sequences draw (the KH2 HUD's), and the HD replacements the card does not have yet. */
+static int draw_images(SDL_GPUCommandBuffer *cmd, const KhdaysFramePackage *p)
+{
+    return khdays_gpu_hd_sync(cmd) && khdays_sequence_gpu_draw(device, cmd, &p->sequence_image) &&
+           khdays_sequence_gpu_draw(device, cmd, &p->enemy_image);
+}
+
+int khdays_gfx_render_draws_quads(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one)
+{
+    /* nothing but the animated picture: no shape of the DS's screens, no 3D, no screen kept or read back whole, one
+     * brightness over it all. KHDAYS_GPU_SKIP=quads: texel by texel, to compare */
+    return khdays_gpu_pieces_ready() && !reference && !checked_whole() && !gpu_skip("quads") &&
+           (p->wants & KHDAYS_WANT_2D) && !p->capture && one->animated && one->backdrop != NULL && one->hide3d_all &&
+           one->shape_count == 0 && one->piece_count > 0 && one->picture_w > 0 && one->picture_h > 0 &&
+           one->shop_screens[0] == 0u && one->shop_screens[1] == 0u && one->rule != (int)KOB_HALVES;
+}
+
+/* The animated picture as quads, at the size shown (khdays_gfx_render_draws_quads said it can be): at once as
+ * sharp as the window and nothing to shrink. */
+static int draw_quads(const KhdaysFramePackage *p, int scale, const KhdaysOneScreenDraw *one)
+{
+    const uint32_t upper = p->desc2d[p->upper][KD_MASTER] & 0xffffu, lower = p->desc2d[!p->upper][KD_MASTER] & 0xffffu;
+    const float size = shown > 0.0f ? shown : (float)scale;
+    SDL_GPUCommandBuffer *cmd;
+    KhdaysPiecesDraw d;
+    hold_capture(p, 1); /* before this package's picture replaces the previous one */
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    if (cmd == NULL) {
+        return 0;
+    }
+    if (!draw_images(cmd, p)) {
+        SDL_CancelGPUCommandBuffer(cmd);
+        valid = 0;
+        return 0;
+    }
+    SDL_zero(d);
+    d.atlas = backdrop_on_card(cmd, one);
+    d.atlas_w = one->backdrop_w;
+    d.atlas_h = one->backdrop_h;
+    d.pieces = one->pieces;
+    d.piece_count = d.atlas != no_backdrop ? one->piece_count : 0;
+    d.ground = one->ground & 0xffffffu;
+    d.picture_w = one->picture_w;
+    d.picture_h = one->picture_h;
+    d.width = SDL_max((int)SDL_lroundf((float)one->columns * size), 1);
+    d.height = SDL_max((int)SDL_lroundf((float)KHDAYS_FRAME_H * size), 1);
+    {
+        /* placed as draw() places it for onescreen.hlsl */
+        const float sw = (float)d.width / (float)d.picture_w, sh = (float)d.height / (float)d.picture_h;
+        d.scale = (sw > sh) != (one->backdrop_fit != 0) ? sw : sh;
+        d.at_x = ((float)d.width - (float)d.picture_w * d.scale) * one->backdrop_ax;
+        d.at_y = ((float)d.height - (float)d.picture_h * d.scale) * one->backdrop_ay;
+    }
+    /* the brightness ko_pixel gives a texel no shape reaches (gfx/onescreen.h) */
+    d.master = one->rule == (int)KOB_UPPER   ? upper
+               : one->rule == (int)KOB_LOWER ? lower
+               : one->rule == (int)KOB_OWN   ? 0u
+               : (lower >> 14) == 2u         ? lower
+                                             : upper;
+    if (!khdays_gpu_pieces_draw(cmd, &d)) {
+        fprintf(stderr, "host: the animated picture's quads: refused (%s); worked out texel by texel\n", SDL_GetError());
+        (void)SDL_SubmitGPUCommandBuffer(cmd); /* (what was sent above is the card's already) */
+        return 0;
+    }
+    if (!gpu_submit_timed(device, cmd, "quads")) {
+        valid = 0;
+        return 0;
+    }
+    quads_drawn = 1;
+    quads_columns = one->columns;
+    rows_drawn = 0;
+    return 1;
+}
+
 /* `scale`: engine A's 2D scale (the one-screen picture's too); `scale_b`: engine B's. */
 static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d, int raster,
                 const KhdaysOneScreenDraw *one)
@@ -2465,17 +2557,7 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
         valid = 0;
         return 0;
     }
-    if (!khdays_gpu_hd_sync(cmd)) { /* upload the HD replacements the card does not have yet */
-        SDL_CancelGPUCommandBuffer(cmd);
-        valid = 0;
-        return 0;
-    }
-    if (!khdays_sequence_gpu_draw(device, cmd, &p->sequence_image)) {
-        SDL_CancelGPUCommandBuffer(cmd);
-        valid = 0;
-        return 0;
-    }
-    if (!khdays_sequence_gpu_draw(device, cmd, &p->enemy_image)) {
+    if (!draw_images(cmd, p)) {
         SDL_CancelGPUCommandBuffer(cmd);
         valid = 0;
         return 0;
@@ -3217,6 +3299,7 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d
         valid = 0;
         return 0;
     }
+    quads_drawn = 0;
     return 1;
 }
 
@@ -3228,7 +3311,21 @@ int khdays_gfx_render_draw(const KhdaysFramePackage *p, int scale, int scale_b, 
 int khdays_gfx_render_draw_one(const KhdaysFramePackage *p, int scale, int scale_b, int scale3d, int raster,
                                const KhdaysOneScreenDraw *one)
 {
+    if (device != NULL && !raster && khdays_gfx_render_draws_quads(p, one)) {
+        if (draw_quads(p, scale, one)) {
+            return 1;
+        }
+        if (shown > 0.0f) {
+            /* refused: worked out at the scale gpu_present.c gives a picture alone, not the DS screens' */
+            scale = scale_b = scale3d = SDL_max((int)SDL_ceilf(shown - 0.01f), 1);
+        }
+    }
     return draw(p, scale, scale_b, scale3d, raster, one);
+}
+
+int khdays_gfx_render_drew_quads(void)
+{
+    return quads_drawn;
 }
 
 void khdays_gfx_render_set_smooth_3d(int on)
@@ -3238,6 +3335,17 @@ void khdays_gfx_render_set_smooth_3d(int on)
 
 SDL_Texture *khdays_gfx_render_picture(SDL_Renderer *renderer, int *columns)
 {
+    if (quads_drawn) {
+        int w, h;
+        SDL_GPUTexture *const texture = khdays_gpu_pieces_texture(&w, &h);
+        *columns = quads_columns;
+        if (quads_wrapped != NULL && (quads_of != texture || quads_wrapped->w != w || quads_wrapped->h != h)) {
+            SDL_DestroyTexture(quads_wrapped);
+            quads_wrapped = NULL;
+        }
+        quads_of = texture;
+        return texture != NULL ? wrap(renderer, texture, w, h, &quads_wrapped, &quads_for) : NULL;
+    }
     *columns = picture_columns;
     if (picture == NULL) {
         return NULL;
@@ -3333,6 +3441,8 @@ uint32_t *khdays_gfx_render_read(int engine, int *width, int *height)
         texture = k->texture;
         w = k->w;
         h = k->h;
+    } else if (engine == 2 && quads_drawn) {
+        texture = khdays_gpu_pieces_texture(&w, &h);
     } else if (engine == 2) {
         texture = picture_shrunk ? shrunk_picture.texture : picture;
         w = picture_shrunk ? shrunk_picture.w : picture_w;
