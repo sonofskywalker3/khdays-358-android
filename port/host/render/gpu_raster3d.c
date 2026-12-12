@@ -94,6 +94,12 @@ static SDL_GPUTransferBuffer *upload;
 static uint32_t upload_size;
 static uint32_t vram_version[VRAM_PAGES]; /* the change counts of the card's copy */
 static int vram_valid;
+/* The same memory as a texture of its words (RGBA8, a byte a channel: every card samples it, R32_UINT not), for the native 3D's plain polygons (native3d_plain.hlsl): each page a
+ * few whole rows. NULL: not made, they are drawn as the others. */
+#define VRAM_TEXELS_W 512u /* native3d.hlsl VRAM_TEXTURE */
+#define VRAM_PAGE_ROWS (KHDAYS_FRAME_VRAM_PAGE / (VRAM_TEXELS_W * 4u))
+static SDL_GPUTexture *vram_texels;
+static SDL_GPUTexture *make_target(SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, int w, int h);
 static SDL_GPUTexture *color3d, *attr3d, *screen;
 static SDL_GPUTextureUsageFlags target_usage;
 static int target_scale, target_columns;
@@ -287,6 +293,10 @@ int khdays_raster3d_open(SDL_GPUDevice *d)
         fprintf(stderr, "host: the card's rasterizer cannot draw the 3D (%s): raster3d.hlsl draws it\n",
                 SDL_GetError());
     }
+    if (native_ready) {
+        vram_texels = make_target(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                                  (int)VRAM_TEXELS_W, (int)(VRAM_PAGES * VRAM_PAGE_ROWS));
+    }
     /* KHDAYS_3D=compute: raster3d.hlsl draws all the 3D, as before the native renderer */
     native = native_ready && (SDL_getenv("KHDAYS_3D") == NULL || SDL_strcmp(SDL_getenv("KHDAYS_3D"), "compute") != 0);
     return 1;
@@ -389,6 +399,9 @@ void khdays_raster3d_close(void)
         SDL_ReleaseGPUBuffer(device, tiles);
     if (vram != NULL)
         SDL_ReleaseGPUBuffer(device, vram);
+    if (vram_texels != NULL)
+        SDL_ReleaseGPUTexture(device, vram_texels);
+    vram_texels = NULL;
     if (records != NULL)
         SDL_ReleaseGPUBuffer(device, records);
     if (sequences != NULL)
@@ -1196,7 +1209,7 @@ static int layer_of(const KhdaysG3dList *list, int hud, KhdaysG3dList *out)
 static void time_step(SDL_GPUCommandBuffer **cmd, const char *label)
 {
     static const char *labels[12];
-    static double total[12];
+    static double total[12], before[12];
     static int count[12];
     SDL_GPUFence *fence;
     Uint64 t0;
@@ -1210,7 +1223,9 @@ static void time_step(SDL_GPUCommandBuffer **cmd, const char *label)
         ++k;
     }
     labels[k] = label;
+    t0 = SDL_GetTicksNS();
     SDL_WaitForGPUIdle(device);
+    before[k] += (double)(SDL_GetTicksNS() - t0) / 1e6;
     t0 = SDL_GetTicksNS();
     fence = SDL_SubmitGPUCommandBufferAndAcquireFence(*cmd);
     if (fence != NULL) {
@@ -1219,8 +1234,9 @@ static void time_step(SDL_GPUCommandBuffer **cmd, const char *label)
     }
     total[k] += (double)(SDL_GetTicksNS() - t0) / 1e6;
     if (++count[k] >= every) {
-        fprintf(stderr, "gpu time: 3D %s %.2f ms on average\n", label, total[k] / count[k]);
-        total[k] = 0.0;
+        fprintf(stderr, "gpu time: 3D %s %.2f ms on average, after %.2f ms of what was sent before\n", label,
+                total[k] / count[k], before[k] / count[k]);
+        total[k] = before[k] = 0.0;
         count[k] = 0;
     }
     *cmd = SDL_AcquireGPUCommandBuffer(device);
@@ -1317,6 +1333,7 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
     frame.clear_depth = io32(io3d, 0x54);
     frame.smooth = (uint32_t)(texture_smoothing != 0) | (stretched ? 2u : 0u);
     frame.fine = (uint32_t)fine;
+    frame.vram_texels = vram_texels;
     for (int i = 0; i < 16; ++i) {
         frame.toon[i] = io32(io3d, 0x80 + 4u * (unsigned)i);
     }
@@ -1451,6 +1468,27 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
             dst.offset = (uint32_t)changed[k] * KHDAYS_FRAME_VRAM_PAGE;
             dst.size = KHDAYS_FRAME_VRAM_PAGE;
             SDL_UploadToGPUBuffer(copy, &src, &dst, false);
+        }
+        for (int k = 0, run; vram_texels != NULL && k < nchanged; k += run) {
+            /* ... and into its texture, the pages that follow each other at once */
+            SDL_GPUTextureTransferInfo from;
+            SDL_GPUTextureRegion to;
+            run = 1;
+            while (k + run < nchanged && changed[k + run] == changed[k] + run) {
+                ++run;
+            }
+            SDL_zero(from);
+            SDL_zero(to);
+            from.transfer_buffer = upload;
+            from.offset = at + (uint32_t)k * KHDAYS_FRAME_VRAM_PAGE;
+            from.pixels_per_row = VRAM_TEXELS_W;
+            from.rows_per_layer = (uint32_t)run * VRAM_PAGE_ROWS;
+            to.texture = vram_texels;
+            to.y = (uint32_t)changed[k] * VRAM_PAGE_ROWS;
+            to.w = VRAM_TEXELS_W;
+            to.h = (uint32_t)run * VRAM_PAGE_ROWS;
+            to.d = 1;
+            SDL_UploadToGPUTexture(copy, &from, &to, false);
         }
         at += (uint32_t)nchanged * KHDAYS_FRAME_VRAM_PAGE;
         SDL_EndGPUCopyPass(copy);

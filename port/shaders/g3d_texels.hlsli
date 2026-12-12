@@ -1,15 +1,29 @@
 // The DS's texture memory decoded as the shaders read it (g3d_vram.hlsli, shadow_mask.hlsl): a texel of any
 // format. The includer declares `vram` (the texture slots, 512 KB, then the palette slots, 96 KB), read by
-// its bytes.
+// its bytes; or, with VRAM_TEXTURE defined, `vram_texels`: the same words as an RGBA8 texture VRAM_TEXTURE wide,
+// a byte a channel (gpu_raster3d.c), which a weak card reads through its texture cache.
 
 #define TEX_PAL 0x80000u
 
 // ---- VRAM (texdecode.h) ----
 
+uint vram_word(uint address)
+{
+#if defined(VRAM_TEXTURE)
+    const uint word = address >> 2;
+    // (each channel a whole 255th: exact)
+    const uint4 bytes = (uint4)(vram_texels.Load(int3((int)(word % VRAM_TEXTURE), (int)(word / VRAM_TEXTURE), 0)) *
+                                    255.0f + 0.5f);
+    return bytes.x | (bytes.y << 8) | (bytes.z << 16) | (bytes.w << 24);
+#else
+    return vram.Load(address & ~3u);
+#endif
+}
+
 uint tex8(uint address)
 {
     address &= 0x7ffffu;
-    return (vram.Load(address & ~3u) >> ((address & 3u) * 8u)) & 0xffu;
+    return (vram_word(address) >> ((address & 3u) * 8u)) & 0xffu;
 }
 
 uint tex16(uint address)
@@ -21,7 +35,7 @@ uint tex16(uint address)
 uint pal16(uint address)
 {
     address = TEX_PAL + address % 0x18000u;
-    return (vram.Load(address & ~3u) >> ((address & 2u) * 8u)) & 0xffffu;
+    return (vram_word(address) >> ((address & 2u) * 8u)) & 0xffffu;
 }
 
 int wrap(int c, int size, uint repeat, uint flip)

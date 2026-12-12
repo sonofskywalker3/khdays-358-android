@@ -20,6 +20,14 @@ ByteAddressBuffer polys : register(t0, space0);
 ByteAddressBuffer verts : register(t1, space0);
 ByteAddressBuffer vram : register(t2, space0);
 ByteAddressBuffer hd : register(t3, space0);
+#elif defined(NATIVE3D_PLAIN)
+// (the texture memory as a texture, read with Load: the sampler is what Vulkan's and SDL's binding carries)
+[[vk::combinedImageSampler]] [[vk::binding(0, 2)]] Texture2D<float4> vram_texels : register(t0, space2);
+[[vk::combinedImageSampler]] [[vk::binding(0, 2)]] SamplerState unused : register(s0, space2);
+ByteAddressBuffer polys : register(t1, space2); // (named by g3d_list.hlsli's functions: neither is read or bound)
+ByteAddressBuffer verts : register(t2, space2);
+#define VRAM_TEXTURE 512u
+#define G3D_PLAIN
 #else
 // (after native3d_clip_at.hlsli's two textures: SDL's order, the textures then the buffers)
 ByteAddressBuffer polys : register(t2, space2);
@@ -30,7 +38,9 @@ ByteAddressBuffer shadow_mask : register(t6, space2); // the character shadows' 
 #endif
 
 #include "native3d_params.hlsli"
+#if !defined(NATIVE3D_PLAIN)
 #include "native3d_clip_at.hlsli"
+#endif
 #include "g3d_vram.hlsli"
 #include "g3d_polygon.hlsli"
 
@@ -43,6 +53,7 @@ struct Corner {
     nointerpolation uint polygon : TEXCOORD3;  // its index in the list, which of its pixels drawn (bits 30-31)
     nointerpolation uint art : TEXCOORD4;      // pixel_art(p): smoothing leaves it sharp
     nointerpolation int4 texels : TEXCOORD5;   // polygon_texels(p)
+    nointerpolation uint4 own : TEXCOORD6;     // the polygon's attr, tex, pltt and flags, for native3d_plain.hlsl
 };
 
 #if defined(STAGE_VS)
@@ -66,10 +77,12 @@ Corner vs_main(uint2 c : TEXCOORD0)
     o.polygon = c.y;
     o.art = smoothing && p.replacement < 0 && pixel_art(p) ? 1u : 0u;
     o.texels = smoothing ? polygon_texels(p) : int4(0, 0, 0, 0);
+    o.own = uint4(p.attr, p.tex, p.pltt, (uint)p.flags);
     return o;
 }
 #endif
 
+#if !defined(NATIVE3D_PLAIN)
 // Whether the target's pixel at `at` (its centre) is on polygon p's edge as raster3d.hlsl's cover()
 // finds it: the first or last of its row in the polygon, or in the polygon's first or last row.
 uint edge_at(Polygon p, float2 at)
@@ -106,6 +119,7 @@ uint edge_at(Polygon p, float2 at)
         return x == x0 || x == x1 ? 1u : 0u;
     }
 }
+#endif
 
 // gfx/g3d.h's HUD, sequence, marker and clip volume owner flags: never left out by a clip volume
 static const uint G3D_UNCLIPPED = 0x61u | 0x40000000u;
@@ -128,18 +142,34 @@ struct Targets {
 Targets ps_main(Corner i)
 {
     const float2 st = i.st / 16.0f;
+#if defined(NATIVE3D_PLAIN)
+    // the polygon's words from its corners, and only what such a polygon needs (native3d_plain.hlsl)
+    const float footprint = 0.0f;
+    Polygon p = (Polygon)0;
+    p.attr = i.own.x;
+    p.tex = i.own.y;
+    p.pltt = i.own.z;
+    p.flags = (int)i.own.w;
+    p.replacement = -1;
+#else
     const float footprint = max(length(ddx(st)), length(ddy(st))); // texels a pixel spans
     const Polygon p = polygon_at(i.polygon & 0x3fffffffu);
+#endif
     const uint pixels = i.polygon >> 30;
     const uint mode = (p.attr >> 4) & 3u, id = (p.attr >> 24) & 63u;
     const uint depth = depth_of(i.z, i.w, (swap_params >> 1) & 1u);
+#if defined(NATIVE3D_PLAIN)
+    const uint edge = 0u;
+#else
     const bool edges = (disp3dcnt & 0x20u) != 0u || ((p.attr >> 16) & 31u) == 0u;
     const uint edge = edges ? edge_at(p, i.position.xy) : 0u;
+#endif
     const int alpha = polygon_alpha(p, i.shade.w, edge);
     Targets o = (Targets)0;
     if (alpha == 0) {
         discard;
     }
+#if !defined(NATIVE3D_PLAIN)
     // a clip volume showing here (docs/RENDERING.md, "Clip volumes"): what is not its owner's, the HUD's, a
     // sequence or a marker is left out inside the volume and behind it
     if (((uint)p.flags & G3D_UNCLIPPED) == 0u) {
@@ -148,7 +178,8 @@ Targets ps_main(Corner i)
             discard;
         }
     }
-#if !defined(STAGE_VS)
+#endif
+#if !defined(STAGE_VS) && !defined(NATIVE3D_PLAIN)
     // an enhanced character shadow's receiver (raster3d.hlsl plot): the shade over the colour by the caster's
     // mask here, and nothing else of the pixel. The pipeline keeps it to the receiving polygon's pixels: the
     // depth test "equal", the stencil the opaque polygon ID, once a pixel (gpu_native3d.c STENCIL_RECEIVER)

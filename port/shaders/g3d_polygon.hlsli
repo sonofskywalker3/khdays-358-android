@@ -2,7 +2,8 @@
 // gfx/g3d.h's polygons and vertices, the replacement textures, gpu3d.c plot's colour. After
 // g3d_vram.hlsli; the includer declares `polys`, `verts` (read by their bytes), `hd` (the replacements,
 // host/render/gpu_hd.h: 4 words each, then their texels, RGBA8, red low) and, in its constant buffer,
-// smooth, width and scale besides g3d_vram.hlsli's.
+// smooth, width and scale besides g3d_vram.hlsli's. With G3D_PLAIN defined, the colour of a polygon without
+// a replacement texture and without smoothing (native3d_plain.hlsl): `hd` is not needed.
 
 #include "g3d_list.hlsli"
 
@@ -48,6 +49,7 @@ bool pixel_art(Polygon p)
     }
 }
 
+#if !defined(G3D_PLAIN)
 // ---- Replacement textures (runtime/mods/textures.h): HD from mods ----
 
 // A coordinate wrapped as `wrap` wraps a texel's, kept fractional: in [0, size).
@@ -161,6 +163,7 @@ int4 hd_texel(Polygon p, float s, float t, float footprint, int4 bounds)
         return int4((int3)min(round(c.xyz), fine != 0u ? 255.0f : 63.0f), (int)min(round(c.w), 31.0f));
     }
 }
+#endif
 
 // The polygon's alpha at a pixel (gpu3d.c plot): wire-frame polygons (alpha 0) solid on their edges only,
 // a mod's model's vertex alpha (`vertex_alpha`, the vertices' there) blended across the polygon. 0: the
@@ -199,15 +202,22 @@ int4 polygon_color(Polygon p, int alpha, float3 shade, float s, float t, float f
         const int av6 = expand_alpha(alpha);
         const bool textured = format != 0u && (disp3dcnt & 1u) != 0u;
         if (textured) {
+#if !defined(G3D_PLAIN)
             if (p.replacement >= 0) {
                 const int4 c = hd_texel(p, s, t, footprint, texels);
                 rt = c.x;
                 gt = c.y;
                 bt = c.z;
                 at5 = c.w;
-            } else {
+            } else
+#endif
+            {
+#if defined(G3D_PLAIN)
+                const uint tx = texel(p.tex, p.pltt, (int)floor(s), (int)floor(t));
+#else
                 const uint tx = (smooth & 1u) != 0u && !art ? smoothed_texel(p.tex, p.pltt, s, t, texels)
                                                             : texel(p.tex, p.pltt, (int)floor(s), (int)floor(t));
+#endif
                 at5 = (int)((tx >> 16) & 31u);
                 rt = channel5((int)(tx & 31u));
                 gt = channel5((int)((tx >> 5) & 31u));
