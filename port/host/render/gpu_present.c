@@ -2208,6 +2208,17 @@ static void present(const KhdaysFramePackage *p, int first)
     perf_tick();
 }
 
+/* An HD video covers the window and the lower display keeps what it has (khdays_present_draw): the game's screens
+ * under it are not made. On a Retroid Pocket Duo Lite (Adreno 610) they took up to 300 ms a picture and the video
+ * showed 4 to 13 of its 30 pictures a second. Not with KHDAYS_SHOTS (the screens asked for by frame). */
+static int under_video; /* the newest package was not made for it */
+
+static int video_covers(void)
+{
+    const int paused = khdays_movie_hd_scene_paused(); /* (first: the pause is of a video that shows) */
+    return khdays_movie_hd_showing() && !paused;
+}
+
 static void present_now(const KhdaysFramePackage *p, int first)
 {
     const uint32_t full = KHDAYS_WANT_3D | KHDAYS_WANT_COMPOSITION;
@@ -2218,6 +2229,18 @@ static void present_now(const KhdaysFramePackage *p, int first)
     latest_waits = package_waits(p);
     if (latest_waits) {
         return; /* a VBlank between two views of the 3D on both screens: the screens stay as they are */
+    }
+    under_video = port2d_ready && port2d_mode == 1 && shot_count == 0 && video_covers();
+    if (under_video) {
+        /* the situation still followed, for the touch controls and Auto */
+        khdays_onescreen_note_pause(p);
+        khdays_onescreen_decide(p);
+        last_refresh = khdays_clock_cycles();
+        latest_drawn_by_card = 0; /* (no pictures between two frames) */
+        /* what is kept of the pictures before the video is not of the frame before the one after it */
+        one_made = 0;
+        khdays_gfx_render_forget_kept();
+        return;
     }
     list = picture_list(p, &alpha);
     picture_alpha = alpha;
@@ -3072,6 +3095,14 @@ void khdays_present_draw(void)
     if (device_lost) {
         return;
     }
+    /* asked once: the game's thread can end the video at any moment */
+    const int covered = video_covers();
+    if (under_video && latest != NULL && !covered) {
+        present(latest, 1); /* the video is over, or its pause opened: the screens as they are now */
+        if (device_lost) {
+            return;
+        }
+    }
     fps_count();
     speed_count();
     auto_tick();
@@ -3081,7 +3112,7 @@ void khdays_present_draw(void)
      * (under_paused_video), on two the game's screens as they are (the panel is engine A's 2D, over the
      * scene's 3D: no picture of it apart) */
     const int paused = khdays_movie_hd_scene_paused();
-    if (khdays_movie_hd_showing() && !paused) {
+    if (covered) {
         draw_hd_movie();
         draw_movie_pause();
         return;

@@ -1596,6 +1596,12 @@ static void hold_capture(const KhdaysFramePackage *p, int one)
     }
 }
 
+void khdays_gfx_render_forget_kept(void)
+{
+    capture_copy[0].ok = capture_copy[1].ok = 0;
+    drawn_any = 0;
+}
+
 Uint64 khdays_gfx_render_still_ends(void)
 {
     const CaptureCopy *k = capture_copy_shown();

@@ -350,6 +350,11 @@ internal resolution 1 on a 2736x1536 window, the 2D at 8x): the command menu's
 HD words and the panels as sharp as at the window's resolution, the 3D at the
 DS's size, smoothed or square by the scaling.
 
+While an HD video covers the window the game's screens under it are not made
+(`video_covers`, gpu_present.c); the first picture after it, or under its
+pause when that shows the game's, is made then, with nothing kept from before
+the video standing in for it.
+
 From 3x up the 2D is composed once a DS pixel and only where something finer
 needs it at each output pixel (`gfx/spread2d.h`), for a screen of the DS's
 width or the wider picture up to 1024 columns: the one-screen picture's sources,

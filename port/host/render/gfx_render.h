@@ -70,6 +70,8 @@ int khdays_gfx_render_draw_one(const KhdaysFramePackage *package, int scale, int
  * the size shown (khdays_gfx_render_set_shown) whatever `scale` is. Whether the last picture was drawn so. */
 int khdays_gfx_render_draws_quads(const KhdaysFramePackage *package, const KhdaysOneScreenDraw *one);
 int khdays_gfx_render_drew_quads(void);
+/* Frames passed without a picture (an HD video over them): no copy of an earlier one stands for a screen. */
+void khdays_gfx_render_forget_kept(void);
 
 /* Tests: 1, each pixel looks at every sprite (as KHDAYS_SPRITE_ROWS=all), 0 only at those its row
  * lists (the default). */
