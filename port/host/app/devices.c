@@ -21,6 +21,8 @@ typedef struct Pad {
 /* AYN's built-in pads (Odin, Thor): marked the Nintendo way, A on the right, and Android names their
  * face buttons by mark, so SDL's "south" is the button marked A on the right. */
 #define AYN_VENDOR 0x2020
+/* Retroid's built-in pad, the same way (a Pocket Duo Lite's, 2022:3001: its A, on the right, came as "south") */
+#define RETROID_VENDOR 0x2022
 
 static KhdaysProfile profile;
 static KhdaysPublish publish;
@@ -264,7 +266,8 @@ static int air_mini_pad(SDL_Gamepad *gamepad)
 /* Whether a gamepad names its face buttons by mark rather than by position. */
 static int marked_pad(SDL_Gamepad *gamepad)
 {
-    return SDL_GetGamepadVendor(gamepad) == AYN_VENDOR || air_mini_pad(gamepad);
+    const Uint16 vendor = SDL_GetGamepadVendor(gamepad);
+    return vendor == AYN_VENDOR || vendor == RETROID_VENDOR || air_mini_pad(gamepad);
 }
 
 int khdays_devices_pad_marked(SDL_Gamepad *gamepad)
