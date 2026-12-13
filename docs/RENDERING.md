@@ -407,6 +407,14 @@ told apart when the records are made, `sort_parts`) and, on every card, of
 edge marking on, the HUD's 3D drawn apart, or the 3D smoothed up to a finer 2D, whose
 finishing only the others do, nor with a colour effect on the 3D or the backdrop.
 `KHDAYS_GPU_SKIP=only3d` leaves those tiles to the others, to compare.
+Where the 3D changes nothing -- a menu's panels, a portrait -- the records are
+finished colours, and `shaders/final2d.hlsl` copies those tiles out
+(`KHDAYS_GPU_SKIP=final` leaves them to `records2d.hlsl`). That is also where the 3D
+lies under something opaque that is not blended with what is under it; blending at full
+strength (EVA 16, EVB 0: the field's HUD) counts as none (`blends_nothing`). Where the 3D
+lies over one plain colour of the 2D (the pause menu's panels, under its model's 3D),
+`shaders/over2d.hlsl` does both (`kt_over`; `KHDAYS_GPU_SKIP=over`), the 3D's layer slid
+sideways included (the pause menu's is, by its own scroll).
 A shape does not reach a tile where all it reads of engine A's 2D is empty
 (`reads_empty`): the boxes the field's commands, portrait and map are cut out with are
 mostly that. Only over an opaque rear plane with the DS's blending on, or with no

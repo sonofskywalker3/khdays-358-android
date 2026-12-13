@@ -327,7 +327,7 @@ static void records(void)
                                           {texels_of_sheets[2], 32, 32, 2u | 1u << 8 | 4u << 16},
                                           {texels_of_sheets[3], 64, 64, 3u | 2u << 8 | 4u << 16},
                                           {texels_of_sheets[4], 128, 128, 4u | 4u << 8 | 64u << 16}};
-    long compared = 0, with_3d = 0, by_place = 0, wrong = 0, sprite_over = 0, only3d = 0;
+    long compared = 0, with_3d = 0, by_place = 0, wrong = 0, sprite_over = 0, only3d = 0, under = 0, over = 0;
     memset(rows, 0xff, sizeof(rows));
     for (int i = 0; i < 5; ++i) {
         for (int t = 0; t < 2 * 128 * 128; ++t) {
@@ -375,6 +375,9 @@ static void records(void)
             desc[KD_BLEND] &= ~(3u << 16 | (s & 4 ? 0x20u : 0x21u));
             desc[KD_BLEND] |= (s & 8 ? 1u : 0u) << 16;
         }
+        if (s % 5 < 2) { /* a blend that changes nothing, as the field's commands have */
+            desc[KD_COEF] = (desc[KD_COEF] & ~0x1fffu) | 16u;
+        }
         job.columns = W;
         if (!(desc[KD_FLAGS] & KDF_SPLIT) && khdays_gfx_records_need_3d(desc) && rnd(3) == 0) {
             job.columns = 448;
@@ -417,8 +420,11 @@ static void records(void)
                     got = painted[(row * job.scale + fy) * W * job.scale + x * job.scale + fx];
                 } else {
                     const uint32_t *r = recorded + (row * job.columns + x) * KHDAYS_RECORD_WORDS;
+                    const int over_all = khdays_gfx_over_can(desc) && khdays_gfx_record_over(desc, recorded, r, job.scale);
                     if (r[0] >> 30 == 2u) { /* KR_PLACES */
+                        const int final = khdays_gfx_record_final(recorded, r, job.scale);
                         r = recorded + (r[1] + (uint32_t)in) * KHDAYS_RECORD_WORDS;
+                        CHECK(!final || r[0] >> 30 == 0u); /* KR_FINAL */
                         ++by_place;
                     }
                     got = khdays_gfx_record_colour(desc, r, in3d ? p3 : 0u, in3d);
@@ -426,7 +432,12 @@ static void records(void)
                         CHECK(khdays_gfx_only3d_colour(desc, p3) == got);
                         ++only3d;
                     }
+                    if (over_all) {
+                        CHECK(khdays_gfx_over_colour(desc, r, in3d ? p3 : 0u) == got);
+                        over += r[0] >> 30 == 1u && (r[0] & 7u) != 5u; /* (the 3D over more than the backdrop) */
+                    }
                     with_3d += r[0] >> 30 == 1u;
+                    under += r[0] >> 30 == 0u && in3d && (p3 >> 24 & 31u) != 0u;
                     sprite_over += r[0] >> 30 == 1u && ((r[0] >> 23) & 0x7fu) != 0u; /* KR_OVER */
                 }
                 ++compared;
@@ -438,7 +449,7 @@ static void records(void)
         }
     }
     CHECK(wrong == 0);
-    CHECK(with_3d > compared / 20 && by_place > compared / 200 && sprite_over > 100 && only3d > 1000); /* (the screens had what is compared) */
+    CHECK(with_3d > compared / 20 && by_place > compared / 200 && sprite_over > 100 && only3d > 1000 && under > 1000 && over > 1000); /* (the screens had what is compared) */
     fprintf(stderr, "records: %ld compared, %ld wrong, %ld with the 3D, %ld by place, %ld under a see-through sprite\n",
             compared, wrong, with_3d, by_place, sprite_over);
 }

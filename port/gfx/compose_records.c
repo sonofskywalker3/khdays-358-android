@@ -314,6 +314,31 @@ static uint32_t stored(uint flags, uint c)
     return 0xff000000u | ((c & 0x3f3f3fu) << 2) | ((c >> 4) & 0x030303u);
 }
 
+/* Whether a blend by the description's own weights leaves the colour as it is: all of it, nothing of what is under it
+ * (the field's commands are blended so). */
+static int blends_nothing(const uint32_t *desc)
+{
+    return (desc[KD_COEF] & 31u) == 16u && ((desc[KD_COEF] >> 8) & 31u) == 0u;
+}
+
+/* Whether the 3D changes nothing of a KR_MIXED record: it does not show there, or lies under things whose colour
+ * takes nothing of it -- no see-through one, and the first not blended with what is under it, were that the 3D. */
+static int settled(KdRecord r)
+{
+    const uint rank = (r.word[0] >> KR_RANK) & 3u, first = (r.word[0] >> KR_LAYERS) & 7u;
+    const uint mode = (r.word[0] >> KR_SPRITE_MODE) & 3u, blendw = KD_DESC(KD_BLEND);
+    const uint effect = (blendw & (1u << first)) != 0u ? (blendw >> 16) & 3u : 0u;
+    if (rank == 3u) {
+        return 1;
+    }
+    if (rank == 0u || ((r.word[0] >> KR_THROUGH) & 3u) != 3u || ((r.word[0] >> KR_OVER) & 0x7fu) != 0u) {
+        return 0;
+    }
+    /* (a semi-transparent sprite is brightened only where it is not blended, which what is under it decides) */
+    return rank == 2u || ((r.word[0] >> KR_EFFECTS) & 1u) == 0u || (blends_nothing(kr_desc) && effect < 2u) ||
+           (!(first == KD_LAYER_SPRITE && (mode == 1u || mode == 3u)) && effect != 1u);
+}
+
 /* The record of one place of a DS pixel: `el_near` the elements that may show there. */
 static KdRecord place_record(const Dot *d, int row, uint el_near, int elements, uint prios, uint flags)
 {
@@ -335,8 +360,7 @@ static KdRecord place_record(const Dot *d, int row, uint el_near, int elements, 
            : ((flags >> KDF_WIN_ON_SHIFT) & 7u) != 0u ? KD_DESC(KD_WINOUT) & 0x3fu
                                                       : 0x3fu;
     r = record_of(color, spr, mask, prios, flags);
-    if (((r.word[0] >> KR_RANK) & 3u) == 3u) {
-        /* the 3D does not show there: finished */
+    if (settled(r)) {
         r.word[1] = stored(flags, colour_of(kr_desc, r, 0u, 1u));
         r.word[0] = KR_FINAL << KR_KIND_SHIFT;
         r.word[2] = r.word[3] = 0u;
@@ -518,6 +542,64 @@ int khdays_gfx_record_only3d(const uint32_t *record)
     return (record[0] & kept) == (KR_MIXED << KR_KIND_SHIFT | KD_LAYER_BACKDROP << KR_LAYERS |
                                   KD_LAYER_BACKDROP << (KR_LAYERS + 3u) | KD_LAYER_BACKDROP << (KR_LAYERS + 6u) |
                                   3u << KR_THROUGH);
+}
+
+int khdays_gfx_record_final(const uint32_t *records, const uint32_t *record, int scale)
+{
+    if (record[0] >> KR_KIND_SHIFT == KR_PLACES) {
+        for (int i = 0; i < scale * scale; ++i) {
+            if (records[((size_t)record[1] + (size_t)i) * KHDAYS_RECORD_WORDS] >> KR_KIND_SHIFT != KR_FINAL) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+    return record[0] >> KR_KIND_SHIFT == KR_FINAL;
+}
+
+int khdays_gfx_over_can(const uint32_t *desc)
+{
+    const uint flags = desc[KD_FLAGS], blendw = desc[KD_BLEND];
+    /* the 3D moved sideways (the pause menu's model): its columns wrap, and beside them kd_split has it as drawn */
+    const int placed = desc[KD_HOFS3D] == 0u || ((flags & KDF_SPLIT) == 0u && desc[KD_WIDE] == 0u);
+    return placed && (flags & KDF_BG0_IS_3D) != 0u && (flags & (1u << KDF_BG_ON_SHIFT)) != 0u &&
+           (((blendw >> 16) & 3u) < 2u || (blendw & 1u) == 0u); /* (the 3D not brightened) */
+}
+
+/* Whether the 3D lies over everything there, and what it lies over has no effect of its own. */
+static int plainly_under(const uint32_t *desc, const uint32_t *record)
+{
+    const uint w = record[0], first = (w >> KR_LAYERS) & 7u, mode = (w >> KR_SPRITE_MODE) & 3u;
+    if (w >> KR_KIND_SHIFT == KR_FINAL) {
+        return 1;
+    }
+    return w >> KR_KIND_SHIFT == KR_MIXED && ((w >> KR_RANK) & 3u) == 0u && ((w >> KR_THROUGH) & 3u) == 3u &&
+           ((w >> KR_OVER) & 0x7fu) == 0u &&
+           (((w >> KR_EFFECTS) & 1u) == 0u ||
+            ((blends_nothing(desc) || !(first == KD_LAYER_SPRITE && (mode == 1u || mode == 3u))) &&
+             (((desc[KD_BLEND] >> 16) & 3u) == 0u || (desc[KD_BLEND] & (1u << first)) == 0u ||
+              (((desc[KD_BLEND] >> 16) & 3u) == 1u && blends_nothing(desc)))));
+}
+
+int khdays_gfx_record_over(const uint32_t *desc, const uint32_t *records, const uint32_t *record, int scale)
+{
+    if (record[0] >> KR_KIND_SHIFT == KR_PLACES) {
+        for (int i = 0; i < scale * scale; ++i) {
+            if (!plainly_under(desc, records + ((size_t)record[1] + (size_t)i) * KHDAYS_RECORD_WORDS)) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+    return plainly_under(desc, record);
+}
+
+uint32_t khdays_gfx_over_colour(const uint32_t *desc, const uint32_t *record, uint32_t p3)
+{
+    return record[0] >> KR_KIND_SHIFT == KR_FINAL
+               ? record[1]
+               : kt_over(khdays_gfx_only3d_form(desc), (desc[KD_FLAGS] & KDF_FINE) != 0u ? 1u : 0u, desc[KD_BLEND],
+                         (record[0] >> KR_LAYERS) & 7u, record[1], desc[KD_MASTER], p3);
 }
 
 uint32_t khdays_gfx_only3d_form(const uint32_t *desc)

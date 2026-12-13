@@ -52,4 +52,52 @@ KD_FN uint kt_colour(uint form, uint fine, uint blends, uint under, uint master,
     }
 }
 
+/* As kt_colour for KT_SCREEN and KT_SPLIT, the 3D over the colour `c` of `layer` (KD_LAYER_*, as kd_keep leaves it)
+ * with nothing blended but the translucent 3D, and that only where the description's `blendw` has the layer under it. */
+KD_FN uint kt_over(uint form, uint fine, uint blendw, uint layer, uint c, uint master, uint p3)
+{
+    const uint blends = (blendw >> (8u + layer)) & 1u;
+    const uint alpha = form == KT_SPLIT && ((p3 >> 29) & 1u) != 0u ? 0u : (p3 >> 24) & 31u;
+    const uint eva = alpha / 2u, evb = 16u - alpha / 2u;
+    uint c8;
+    if (layer == KD_LAYER_BACKDROP) {
+        return kt_colour(form, fine, blends, c, master, p3);
+    }
+    if (fine == 0u && (c & KD_HD) != 0u) {
+        c = ((c >> 3) & 31u) | (((c >> 11) & 31u) << 5) | (((c >> 19) & 31u) << 10); /* as kd_effects cuts it down */
+    }
+    c8 = (c & KD_HD) != 0u ? c & 0xffffffu : kd_fine(c);
+    if (form == KT_SPLIT) {
+        uint k = 0u, w = 0xffffffu; /* with the 3D black, and white */
+        if (alpha == 0u) {
+            return c8 | 1u << 24;
+        }
+        if (alpha == 31u) {
+            return 0u;
+        }
+        if (blends != 0u && fine != 0u) {
+            k = kd_blend8(0u, c8, eva, evb);
+            w = kd_blend8(0xffffffu, c8, eva, evb);
+        } else if (blends != 0u) {
+            k = kd_fine(kd_blend(0u, c, eva, evb));
+            w = kd_fine(kd_blend(0x7fffu, c, eva, evb));
+        }
+        w = (w >> 8) & 255u;
+        w = w > ((k >> 8) & 255u) ? w - ((k >> 8) & 255u) : 0u;
+        return k | (1u + (w * 254u + 127u) / 255u) << 24;
+    }
+    if (fine != 0u) {
+        if (alpha != 0u) {
+            c8 = blends != 0u && alpha < 31u ? kd_blend8(p3 & 0xffffffu, c8, eva, evb) : p3 & 0xffffffu;
+        }
+        return kd_bright8(c8, master) | 0xff000000u;
+    }
+    if (alpha != 0u) {
+        const uint c3 = ((p3 >> 1) & 31u) | (((p3 >> 9) & 31u) << 5) | (((p3 >> 17) & 31u) << 10);
+        c = blends != 0u && alpha < 31u ? kd_blend(c3, c, eva, evb) : c3;
+    }
+    c = kd_bright(c, master);
+    return 0xff000000u | (c & 0x3f3f3fu) << 2 | ((c >> 4) & 0x030303u);
+}
+
 #endif

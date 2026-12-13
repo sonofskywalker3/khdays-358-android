@@ -51,6 +51,13 @@ int khdays_gfx_records_row(const KhdaysRecordsJob *job, int row);
  * whether the description allows it, and whether a record (not of one place) is such a DS pixel's. */
 int khdays_gfx_only3d_can(const uint32_t *desc);
 int khdays_gfx_record_only3d(const uint32_t *record);
+/* Whether the 3D changes nothing at any place of the DS pixel of `record`, one of `records`: shaders/final2d.hlsl's. */
+int khdays_gfx_record_final(const uint32_t *records, const uint32_t *record, int scale);
+/* Whether the description allows shaders/over2d.hlsl, and whether at every place of the DS pixel of `record` the 3D
+ * changes nothing or lies over one plain colour (only3d.h kt_over); for the tests, the colour it gives a place there. */
+int khdays_gfx_over_can(const uint32_t *desc);
+int khdays_gfx_record_over(const uint32_t *desc, const uint32_t *records, const uint32_t *record, int scale);
+uint32_t khdays_gfx_over_colour(const uint32_t *desc, const uint32_t *record, uint32_t p3);
 /* What only3d.h needs of the description: KT_*, and whether the translucent 3D is laid over the backdrop. */
 uint32_t khdays_gfx_only3d_form(const uint32_t *desc);
 uint32_t khdays_gfx_only3d_blends(const uint32_t *desc);

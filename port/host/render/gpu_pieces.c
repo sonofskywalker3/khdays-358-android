@@ -23,8 +23,10 @@ static SDL_GPUSampler *filtered;
 static SDL_GPUBuffer *instances;
 static SDL_GPUTransferBuffer *upload;
 static uint32_t room; /* the pieces both buffers hold */
-static SDL_GPUTexture *target;
-static int target_w, target_h;
+static struct {
+    SDL_GPUTexture *texture;
+    int w, h;
+} targets[2]; /* KhdaysPiecesDraw.stored's */
 static int ready;
 
 static SDL_GPUShader *make_shader(const unsigned char *dxil, unsigned dxil_size, const unsigned char *spirv,
@@ -135,10 +137,11 @@ static int ensure_room(uint32_t count)
     return room != 0;
 }
 
-static int ensure_target(int width, int height)
+static int ensure_target(int stored, int width, int height)
 {
     SDL_GPUTextureCreateInfo info;
-    if (target != NULL && target_w == width && target_h == height) {
+    SDL_GPUTexture *target = targets[stored].texture;
+    if (target != NULL && targets[stored].w == width && targets[stored].h == height) {
         return 1;
     }
     if (target != NULL) {
@@ -147,15 +150,17 @@ static int ensure_target(int width, int height)
     SDL_zero(info);
     info.type = SDL_GPU_TEXTURETYPE_2D;
     info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
+                 (stored ? SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE : SDL_GPU_TEXTUREUSAGE_SAMPLER);
     info.width = (Uint32)width;
     info.height = (Uint32)height;
     info.layer_count_or_depth = 1;
     info.num_levels = 1;
     info.sample_count = SDL_GPU_SAMPLECOUNT_1;
     target = width > 0 && height > 0 ? SDL_CreateGPUTexture(device, &info) : NULL;
-    target_w = target != NULL ? width : 0;
-    target_h = target != NULL ? height : 0;
+    targets[stored].texture = target;
+    targets[stored].w = target != NULL ? width : 0;
+    targets[stored].h = target != NULL ? height : 0;
     return target != NULL;
 }
 
@@ -214,14 +219,16 @@ void khdays_gpu_pieces_close(void)
     if (upload != NULL) {
         SDL_ReleaseGPUTransferBuffer(device, upload);
     }
-    if (target != NULL) {
-        SDL_ReleaseGPUTexture(device, target);
+    for (int t = 0; t < 2; ++t) {
+        if (targets[t].texture != NULL) {
+            SDL_ReleaseGPUTexture(device, targets[t].texture);
+        }
     }
+    SDL_zeroa(targets);
     filtered = NULL;
     instances = NULL;
     upload = NULL;
-    target = NULL;
-    target_w = target_h = ready = 0;
+    ready = 0;
     room = 0;
     device = NULL;
 }
@@ -292,13 +299,13 @@ int khdays_gpu_pieces_draw(SDL_GPUCommandBuffer *cmd, const KhdaysPiecesDraw *d)
 {
     const KhdaysPiece *pieces = (const KhdaysPiece *)d->pieces;
     KhdaysPiece brightness;
-    const int bright = brightness_piece(d, &brightness);
+    const int bright = brightness_piece(d, &brightness), stored = d->stored != 0;
     KhdaysPiece *mapped;
     uint32_t count = 0, first = 0, n = 0;
     SDL_GPUColorTargetInfo colour;
     SDL_GPURenderPass *pass;
     SDL_Rect inside;
-    if (!ready || !ensure_room((uint32_t)d->piece_count + 1u) || !ensure_target(d->width, d->height)) {
+    if (!ready || !ensure_room((uint32_t)d->piece_count + 1u) || !ensure_target(stored, d->width, d->height)) {
         ready = 0;
         return 0;
     }
@@ -325,7 +332,7 @@ int khdays_gpu_pieces_draw(SDL_GPUCommandBuffer *cmd, const KhdaysPiecesDraw *d)
         SDL_EndGPUCopyPass(copy);
     }
     SDL_zero(colour);
-    colour.texture = target;
+    colour.texture = targets[stored].texture;
     colour.clear_color.r = (float)(d->ground & 255u) / 255.0f;
     colour.clear_color.g = (float)((d->ground >> 8) & 255u) / 255.0f;
     colour.clear_color.b = (float)((d->ground >> 16) & 255u) / 255.0f;
@@ -374,9 +381,9 @@ int khdays_gpu_pieces_draw(SDL_GPUCommandBuffer *cmd, const KhdaysPiecesDraw *d)
     return 1;
 }
 
-SDL_GPUTexture *khdays_gpu_pieces_texture(int *width, int *height)
+SDL_GPUTexture *khdays_gpu_pieces_texture(int stored, int *width, int *height)
 {
-    *width = target_w;
-    *height = target_h;
-    return target;
+    *width = targets[stored != 0].w;
+    *height = targets[stored != 0].h;
+    return targets[stored != 0].texture;
 }

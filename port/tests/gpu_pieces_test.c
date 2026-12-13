@@ -150,7 +150,7 @@ static int compare(const char *what, const KhdaysPiecesDraw *d)
     SDL_zero(to);
     to.transfer_buffer = transfer;
     SDL_zero(from);
-    from.texture = khdays_gpu_pieces_texture(&w, &h);
+    from.texture = khdays_gpu_pieces_texture(d->stored, &w, &h);
     from.w = (Uint32)w;
     from.h = (Uint32)h;
     from.d = 1;
@@ -251,6 +251,8 @@ int main(void)
     d.at_y = 0.0f;
     d.master = 1u << 14 | 9u;
     wrong |= compare("covering the target, brighter", &d);
+    d.stored = 1; /* the other target, for a compute pass */
+    wrong |= compare("stored", &d);
     khdays_gpu_pieces_close();
     SDL_ReleaseGPUTexture(device, d.atlas);
     SDL_DestroyGPUDevice(device);

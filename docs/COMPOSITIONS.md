@@ -89,9 +89,10 @@ whether or not the game's picture changes.
 How it is drawn: an animated picture with nothing else in it (the title and its
 menus: no shape, `hide3d all`) goes to the card as quads, one a piece, at the
 size the window shows it (`host/render/gpu_pieces.c`, `shaders/pieces.hlsl`).
-Anything else, or a card that refuses that, has it worked out texel by texel
-with the rest of the picture (`shaders/onescreen.hlsl` `animated_at`), at a
-whole scale of the DS's, then shrunk. The two agree within 3 of 255 (the
+With anything else in it (the pause menu's 3D model) the quads are drawn at the
+picture's own whole scale of the DS's, and the one-screen pass reads them as it
+does a still backdrop (`shaders/only3d_behind.hlsl` where no shape is). A card that refuses the quads has the picture worked out
+texel by texel in that pass (`shaders/onescreen.hlsl` `animated_at`). The two agree within 3 of 255 (the
 `khdays-gpu-pieces` test). On an Adreno 610 (Retroid Pocket Duo Lite, the
 picture at 1440x1080) the title took 125 ms a picture texel by texel, 8 a
 second; as quads it holds some 55 to 60.
