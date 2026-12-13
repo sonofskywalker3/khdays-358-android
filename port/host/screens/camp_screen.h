@@ -57,6 +57,9 @@ int khdays_camp_screen_draw(SDL_Renderer *renderer);
 /* Whether the screen drew the camp's save page at its last picture (the port's save list in the camp's
  * look): the port's own save list (save_screen.c) is not drawn under it. */
 int khdays_camp_screen_draws_save(void);
+/* Whether the screen's last picture was the save or load page whole (not while it comes or goes): nothing of the
+ * game's picture shows under it. */
+int khdays_camp_screen_covers(void);
 /* The renderer is gone: its textures with it. */
 void khdays_camp_screen_renderer_gone(void);
 

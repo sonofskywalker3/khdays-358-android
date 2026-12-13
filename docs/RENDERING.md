@@ -353,7 +353,11 @@ DS's size, smoothed or square by the scaling.
 While an HD video covers the window the game's screens under it are not made
 (`video_covers`, gpu_present.c); the first picture after it, or under its
 pause when that shows the game's, is made then, with nothing kept from before
-the video standing in for it.
+the video standing in for it. The same under the port's save list and the Menu
+Overhaul's save and load pages, which hide the whole window
+(`khdays_present_page_covers`): the situation is still followed, and the window
+picture in which the page has gone makes the game's first. With the lower screen
+on a second display only while that shows the port's page or the mark too.
 
 From 3x up the 2D is composed once a DS pixel and only where something finer
 needs it at each output pixel (`gfx/spread2d.h`), for a screen of the DS's

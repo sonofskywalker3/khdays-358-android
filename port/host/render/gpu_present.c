@@ -159,6 +159,9 @@ static int one_kind;                 /* how the frame's screens are shown on one
 static int presented_w, presented_h; /* the logical presentation set now */
 static int port2d_upper;             /* the engine on the upper screen */
 static int port_screen;              /* one of the port's own screens covered the window last frame */
+static int page_covers;              /* a page of the port hides the game's pictures (khdays_present_page_covers) */
+static int under_page;               /* the newest package was not made for it */
+static int picture_due;              /* the settings changed: a picture made with them, even under a page */
 #if defined(__ANDROID__)
 static KhdaysVideo given_video; /* the settings as given, before the second display's say */
 static int two_displays;        /* they were applied with the lower screen on a display of its own */
@@ -2243,6 +2246,8 @@ static void present_now(const KhdaysFramePackage *p, int first)
         khdays_onescreen_decide(p);
         last_refresh = khdays_clock_cycles();
         latest_drawn_by_card = 0; /* (no pictures between two frames) */
+        under_page = 0;
+        still_ends = 0; /* (no still to end: the picture after the video is the newest) */
         /* what is kept of the pictures before the video is not of the frame before the one after it */
         one_made = 0;
         khdays_gfx_render_forget_kept();
@@ -2268,8 +2273,10 @@ static void present_now(const KhdaysFramePackage *p, int first)
     last_refresh = khdays_clock_cycles();
     log_picture(list != NULL ? "between" : logic_cut ? "cut" : "newest", alpha);
     khdays_raster3d_use_list(list, list != NULL && logic_pair >= 0 ? program_rows[logic_programs[logic_pair + 1]] : NULL);
+    const int had_2d = port2d_drawn, had_one = one_drawn;
     latest_drawn_by_card = 0;
     port2d_drawn = 0;
+    under_page = 0;
 #if defined(__ANDROID__)
     if (two_displays && first && title_screens(p) != title_one) {
         title_one = !title_one;
@@ -2343,6 +2350,18 @@ static void present_now(const KhdaysFramePackage *p, int first)
         }
         if (p->situation.taken) {
             SDL_SetAtomicInt(&auto_mission, p->situation.mission);
+        }
+        if (page_covers && had_2d && !picture_due && port2d_mode == 1 && shot_count == 0) {
+            /* hidden whole by a page of the port: the situation followed (above: the touch controls, the camp's
+             * page), no picture made. The last one stays under the page, and is not of the frame before the next. */
+            under_page = 1;
+            port2d_drawn = had_2d;
+            one_drawn = had_one;
+            one_made = 0;
+            still_ends = 0;
+            khdays_gfx_render_forget_kept();
+            khdays_raster3d_use_list(NULL, NULL);
+            return;
         }
         /* A picture only (an HD backdrop with `hide3d all` and none of the DS's screens in it: the title).
          * An animated one is drawn as quads at the window's own pixels, whatever the scale (gpu_pieces.h); else
@@ -2470,6 +2489,7 @@ static void present_now(const KhdaysFramePackage *p, int first)
             }
         }
         if (drawn) {
+            picture_due = 0;
             port2d_drawn = 1;
             port2d_upper = p->upper;
             still_ends = khdays_gfx_render_still_ends();
@@ -2611,6 +2631,7 @@ void khdays_present_set_video(const KhdaysVideo *given)
         backend_change = 1; /* the window remakes the renderer with it (khdays_present_lost) */
     }
     video = *v;
+    picture_due = 1;
     khdays_composition_set_hud_size(video.hud_size);
     if (screens != NULL) {
         SDL_SetTextureScaleMode(screens, video.smooth_scaling ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
@@ -3310,6 +3331,22 @@ void khdays_present_draw(void)
     }
     /* around a scene's videos the game goes down to black and comes up from it */
     darken(1.0f - khdays_movie_hd_game_level());
+}
+
+int khdays_present_page_covers(int covers)
+{
+#if defined(__ANDROID__)
+    if (two_displays && !video.one_screen && !page_on && !port_screen) {
+        covers = 0; /* the game's lower screen shows on the other display */
+    }
+#endif
+    page_covers = covers;
+    if (covers || !under_page || latest == NULL || device_lost) {
+        return 0;
+    }
+    present(latest, 1); /* the page is gone: the game's screens as they are now */
+    khdays_present_draw();
+    return 1;
 }
 
 void khdays_present_unshown(const char *why)

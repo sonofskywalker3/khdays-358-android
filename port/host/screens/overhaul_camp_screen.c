@@ -2756,6 +2756,7 @@ static struct {
     float top, glove, lit[KHDAYS_SLOT_COUNT + 1];
     int target;
     volatile int drawn; /* the page drawn at the last picture (save_screen.c leaves the list to it) */
+    int covers;         /* and whole, nothing of the game's picture under it seen */
 } sp;
 
 static void save_line(char *line, const char *folder, void *ctx)
@@ -2848,6 +2849,11 @@ static int save_ready(void)
 int khdays_camp_screen_draws_save(void)
 {
     return sp.drawn;
+}
+
+int khdays_camp_screen_covers(void)
+{
+    return sp.covers;
 }
 
 static const float *save_place(const char *name)
@@ -3356,6 +3362,7 @@ static int load_page_draw(SDL_Renderer *renderer, const KhdaysSaveView *sl, doub
     khdays_layout_shade(renderer, sl->master); /* the title's fades */
     khdays_layout_end(renderer, &fr);
     sp.drawn = 1;
+    sp.covers = 1;
     return 1;
 }
 
@@ -5235,6 +5242,7 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
     const double now = seconds_now();
     const int got = camp_view_now(&v, &drawn_lists);
     const int handing = khdays_shop_screen_handing();
+    sp.covers = 0;
     khdays_camp_set_panels_drawn(0);  /* (the story's menu says it again below when it draws its panels) */
     khdays_camp_set_preview_drawn(0); /* (and the Panels page, its status card showing the panel held's changes) */
     khdays_camp_set_files_drawn(0);   /* (and the Files page) */
@@ -5327,6 +5335,7 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
         draw_curtain(renderer, curtain_black(now));
         khdays_layout_end(renderer, &fr);
         sp.drawn = 1;
+        sp.covers = 1;
         return 1;
     }
     if (v.panels) {

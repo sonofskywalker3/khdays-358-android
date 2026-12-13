@@ -122,6 +122,10 @@ int khdays_present_one_picture(void);
  * character select) covered the whole window last frame: with the lower screen on a second display,
  * that display then shows the mark, not the game's page under the port's screen. */
 void khdays_present_port_screen(int covered);
+/* After the port's screens are drawn: whether one of them hides all the game shows (the save and load pages).
+ * While one does, the game's pictures are not made. 1: that one has gone and the window has the game's newest
+ * picture now instead of an old one; the port's screens are to be drawn over it again. */
+int khdays_present_page_covers(int covers);
 /* A picture of the port's own for the second display, in the lower screen's place: `draw` draws it over the
  * whole render target (width x height) and returns 1, or 0 when there is none now (NULL: never). Called each
  * picture after the port's screens; nothing without a second display. */

@@ -550,6 +550,31 @@ static void editor_picture(SDL_Window *window, SDL_Renderer *renderer)
     editor_drawn_at = SDL_GetTicks();
 }
 
+/* The port's own screens over the game's picture. Whether one hides all of it (khdays_present_page_covers). */
+static int draw_port_screens(SDL_Renderer *renderer)
+{
+    const int overhaul = khdays_mod_installed(KHDAYS_MOD_MENU_OVERHAUL);
+    int covers;
+    /* (the port's lists sway their glove: drawn at the display's rate while one shows, glove_screen) */
+    {
+        int covered = covers = khdays_save_screen_draw(renderer); /* the port's save list over the game's (runtime/menus/savelist.h) */
+        covered |= khdays_cine_screen_draw(renderer);   /* MODO CINE's list as the HD theater's (runtime/menus/cinelist.h) */
+        khdays_day_screen_draw(renderer); /* the day's card as the HD theater's chapter days (runtime/menus/daycard.h) */
+        covered |= khdays_room_screen_draw(renderer);   /* the port's list of rooms over the game's (runtime/net/roomlist.h) */
+        glove_screen = covered;
+        covered |= khdays_select_screen_draw(renderer); /* Mission Mode's character select on one screen (charselect.h) */
+        khdays_present_port_screen(covered);
+    }
+    /* the Moogle Shop on one screen (shop.h): before the camp's, whose black comes over it when Mission
+     * Mode's shop opens from its menu or closes back to it */
+    glove_screen |= khdays_shop_screen_draw(renderer);
+    glove_screen |= khdays_camp_screen_draw(renderer);      /* Mission Mode's camp menu on one screen (camp.h) */
+    glove_screen |= khdays_shop_screen_draw_over(renderer); /* Mission Mode's shop and menu into each other */
+    /* the second display's picture under the load page, whose own list the game's would show there */
+    khdays_present_lower_page(overhaul ? khdays_overhaul_load_lower_draw : NULL);
+    return covers || (overhaul && khdays_camp_screen_covers());
+}
+
 static void redraw(SDL_Window *window, SDL_Renderer *renderer)
 {
     int pictures, fps, corner_rows;
@@ -576,23 +601,9 @@ static void redraw(SDL_Window *window, SDL_Renderer *renderer)
         }
     }
     khdays_theater_music_poll(); /* the theater's music kept for a next scene's video, or let go */
-    /* (the port's lists sway their glove: drawn at the display's rate while one shows, glove_screen) */
-    {
-        int covered = khdays_save_screen_draw(renderer); /* the port's save list over the game's (runtime/menus/savelist.h) */
-        covered |= khdays_cine_screen_draw(renderer);   /* MODO CINE's list as the HD theater's (runtime/menus/cinelist.h) */
-        khdays_day_screen_draw(renderer); /* the day's card as the HD theater's chapter days (runtime/menus/daycard.h) */
-        covered |= khdays_room_screen_draw(renderer);   /* the port's list of rooms over the game's (runtime/net/roomlist.h) */
-        glove_screen = covered;
-        covered |= khdays_select_screen_draw(renderer); /* Mission Mode's character select on one screen (charselect.h) */
-        khdays_present_port_screen(covered);
+    if (khdays_present_page_covers(draw_port_screens(renderer))) {
+        draw_port_screens(renderer); /* (a page has just gone: over the picture made in its place) */
     }
-    /* the Moogle Shop on one screen (shop.h): before the camp's, whose black comes over it when Mission
-     * Mode's shop opens from its menu or closes back to it */
-    glove_screen |= khdays_shop_screen_draw(renderer);
-    glove_screen |= khdays_camp_screen_draw(renderer);      /* Mission Mode's camp menu on one screen (camp.h) */
-    glove_screen |= khdays_shop_screen_draw_over(renderer); /* Mission Mode's shop and menu into each other */
-    /* the second display's picture under the load page, whose own list the game's would show there */
-    khdays_present_lower_page(khdays_mod_installed(KHDAYS_MOD_MENU_OVERHAUL) ? khdays_overhaul_load_lower_draw : NULL);
     khdays_mod_screen_draw(renderer); /* a mod's screen, the title's mods' prompt (runtime/scripts/screens.h) */
     if (khdays_mod_installed(KHDAYS_MOD_MENU_OVERHAUL) && !khdays_movie_hd_showing()) {
         draw_voice_subtitles(renderer); /* a monologue's voice: what it says */
