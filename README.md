@@ -966,6 +966,16 @@ cmake --build build --config Release
 ctest --test-dir build -C Release
 ```
 
+## Credits
+
+- [Yokimitsuro](https://github.com/Yokimitsuro) and the contributors of
+  [`khdays-port`](https://github.com/Yokimitsuro/khdays-port) and
+  [`khdays-decomp`](https://github.com/Yokimitsuro/khdays-decomp): the port and the
+  decompilation this Android version is built on.
+- [fildicio](https://github.com/fildicio), who makes the Nintendo Switch port
+  [`kh358-nx`](https://github.com/fildicio/kh358-nx): the fix for the game stopping when
+  Pete catches Roxas in Agrabah.
+
 ## Relationship to `khdays-decomp`
 
 - **`khdays-decomp`** reconstructs the Nintendo DS code so that it compiles
