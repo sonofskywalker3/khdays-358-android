@@ -90,7 +90,7 @@ class SharedFunctionRows(unittest.TestCase):
         # every function several enemy classes share an address for (the thunks' candidates
         # with an enemy among them), at the shared address: 020cc5a8's ov233/ov291 (Pete's
         # capture), 020cc64c's ov214/ov264, 020cc6dc's ov256, 020cc718's ov123, 020cdd60's
-        # ov153/ov245 (PETE_REPORT.md's siblings)
+        # ov153/ov245 (the same gap as Pete's)
         ds_functions = [
             (0x09770688, 233, "Ov233_NotifyPartsThenBase"),
             (0x09B10688, 291, "Ov291_RequestSubState6AndLatchTarget"),

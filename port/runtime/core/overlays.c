@@ -107,6 +107,7 @@ void khdays_overlay_ended(int id)
         return;
     }
     overlays[id].ended = 1;
+    khdays_function_references_moved(); /* another class may answer at a DS address they share */
     khdays_log("overlay %d ended", id);
     if (getenv("KHDAYS_TRACE_OVERLAYS") != NULL) {
         fprintf(stderr, "overlay: %d ended (frame %u)\n", id, khdays_events_vblank_count());
@@ -142,23 +143,14 @@ int khdays_overlay_size(int id)
     return id >= 0 && id < count ? (int)overlays[id].size : -1;
 }
 
-/* The overlay loaded at `address`, or -1: the one loaded there last. A moved enemy overlay is at
- * its DS home too -- the address the game's calls and data still hold for it (its functions listed
- * there, prepare.py's shared_function_rows) -- so a call through one finds the loaded class. */
+/* The overlay loaded at `address`, or -1. */
 int khdays_overlay_at(u32 address)
 {
     int best = -1;
     for (int n = 0; n < count; ++n) {
-        u32 home;
-        if (!overlays[n].loaded) {
-            continue;
-        }
-        home = (n >= KHDAYS_ENEMY_OVERLAY_FIRST && n <= KHDAYS_ENEMY_OVERLAY_LAST) ? khdays_rom_overlay_home(n) : 0;
-        if ((overlays[n].start <= address && address < overlays[n].end) ||
-            (home != 0 && home <= address && address < home + (overlays[n].end - overlays[n].start))) {
-            if (best < 0 || overlays[n].loaded > overlays[best].loaded) {
-                best = n;
-            }
+        if (overlays[n].loaded && overlays[n].start <= address && address < overlays[n].end &&
+            (best < 0 || overlays[n].loaded > overlays[best].loaded)) {
+            best = n;
         }
     }
     return best;
@@ -219,10 +211,53 @@ int khdays_overlay_function_at(u32 address, int *module)
     return 0;
 }
 
+static void *listed_native(u32 address);
+
+/* The function a moved enemy overlay has at `address` of its DS home (a call through an address overlays share there,
+ * prepare.py's thunks; a static initializer the ROM's image lists), at its place now. The port keeps several classes
+ * in one DS column at once: of those running, the last loaded that has a function there answers, so a class loaded
+ * since without one does not hide it. With none, the class loaded there last, unloaded or not, as its bytes stay in
+ * the column on the DS: an earlier one's function does not run in its place. */
+static void *moved_enemy_native(u32 address)
+{
+    void *native = NULL;
+    u32 last_address = 0;
+    int running = -1, last = -1;
+    for (int n = KHDAYS_ENEMY_OVERLAY_FIRST; n <= KHDAYS_ENEMY_OVERLAY_LAST && n < count; ++n) {
+        const u32 home = khdays_rom_overlay_home(n);
+        u32 now;
+        if (home == 0 || !overlays[n].loaded || address < home ||
+            address >= home + (overlays[n].end - overlays[n].start)) {
+            continue;
+        }
+        now = overlays[n].start + (address - home);
+        if (last < 0 || overlays[n].loaded > overlays[last].loaded) {
+            last = n;
+            last_address = now;
+        }
+        if (!overlays[n].ended && (running < 0 || overlays[n].loaded > overlays[running].loaded)) {
+            void *const found = listed_native(now);
+            if (found != NULL) {
+                running = n;
+                native = found;
+            }
+        }
+    }
+    return native != NULL || last < 0 ? native : listed_native(last_address);
+}
+
 void *khdays_native_at(u32 address)
 {
-    unsigned lo = 0, hi = khdays_ds_function_count;
+    void *native;
     address &= ~1u; /* a Thumb function's address carries bit 0 */
+    native = listed_native(address);
+    return native != NULL ? native : moved_enemy_native(address);
+}
+
+/* ... the one the list gives for the address itself. */
+static void *listed_native(u32 address)
+{
+    unsigned lo = 0, hi = khdays_ds_function_count;
     while (lo < hi) {
         const unsigned mid = (lo + hi) / 2;
         if (khdays_ds_functions[mid].address < address) {
@@ -236,24 +271,6 @@ void *khdays_native_at(u32 address)
         if (f->module == -1 || (f->module == -2 && itcm_is_the_games(f)) ||
             (f->module >= 0 && khdays_overlay_at(address) == f->module)) {
             return (void *)f->native;
-        }
-    }
-    /* the DS's address of a moved enemy overlay's function (a call through an address overlays share there,
-     * prepare.py's thunks; a static initializer the ROM's image lists): the loaded one's, at its place now --
-     * the one loaded there last, as a call into a shared column runs on the DS (khdays_overlay_at) */
-    {
-        int best = -1;
-        u32 home = 0;
-        for (int n = KHDAYS_ENEMY_OVERLAY_FIRST; n <= KHDAYS_ENEMY_OVERLAY_LAST && n < count; ++n) {
-            const u32 h = khdays_rom_overlay_home(n);
-            if (h != 0 && overlays[n].loaded && h <= address && address < h + (overlays[n].end - overlays[n].start) &&
-                (best < 0 || overlays[n].loaded > overlays[best].loaded)) {
-                best = n;
-                home = h;
-            }
-        }
-        if (best >= 0) {
-            return khdays_native_at(overlays[best].start + (address - home));
         }
     }
     return NULL;
