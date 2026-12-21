@@ -27,7 +27,7 @@ ByteAddressBuffer hd : register(t3, space0);
 ByteAddressBuffer polys : register(t1, space2); // (named by g3d_list.hlsli's functions; kept in place, ps_main)
 ByteAddressBuffer verts : register(t2, space2);
 ByteAddressBuffer vram : register(t3, space2); // (not read: the slot before `hd`, as the pass binds them)
-ByteAddressBuffer hd : register(t4, space2);   // the replacements (host/render/gpu_hd.h), read without smoothing
+ByteAddressBuffer hd : register(t4, space2);   // the replacements (host/render/gpu_hd.h): native3d_plain_hd.hlsl's
 #define G3D_PLAIN
 #else
 // (after native3d_clip_at.hlsli's two textures: SDL's order, the textures then the buffers)
@@ -148,12 +148,13 @@ Targets ps_main(Corner i)
     const float2 st = i.st / 16.0f;
 #if defined(NATIVE3D_PLAIN)
     // the polygon's words from its corners, and only what such a polygon needs (native3d_plain.hlsl)
-    const float footprint = max(length(ddx(st)), length(ddy(st))); // texels a pixel spans (a replacement's level)
     Polygon p = (Polygon)0;
     p.attr = i.own.x;
     p.tex = i.own.y;
     p.flags = (int)i.own.z;
     p.shadow = i.own.w;
+#if defined(NATIVE3D_PLAIN_HD)
+    const float footprint = max(length(ddx(st)), length(ddy(st))); // texels a pixel spans (a replacement's level)
     p.replacement = i.hd;
     if (i.hd < -1) {
         // never: keeps the three buffers before `hd` in the shader, so that every backend's compiler gives `hd`
@@ -161,6 +162,11 @@ Targets ps_main(Corner i)
         // left, and would move it)
         p.attr ^= polys.Load(0u) ^ verts.Load(0u) ^ vram.Load(0u);
     }
+#else
+    // none: the replacements' code left out (on an Adreno 610 it slowed the plain polygons that have none)
+    const float footprint = 0.0f;
+    p.replacement = -1;
+#endif
 #else
     const float footprint = max(length(ddx(st)), length(ddy(st))); // texels a pixel spans
     const Polygon p = polygon_at(i.polygon & 0x3fffffffu);
