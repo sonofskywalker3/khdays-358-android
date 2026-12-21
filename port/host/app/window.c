@@ -38,6 +38,8 @@
 #include "../screens/select_screen.h"
 #include "../screens/ds_select_pages.h"
 #include "../screens/camp_screen.h"
+#include "../screens/layout_screen.h"
+#include "../../ui/composition.h"
 #include "../screens/shop_screen.h"
 #include "../screens/movie_pause.h"
 #include "../screens/modern_pause.h"
@@ -568,6 +570,7 @@ static int draw_port_screens(SDL_Renderer *renderer)
     /* the Moogle Shop on one screen (shop.h): before the camp's, whose black comes over it when Mission
      * Mode's shop opens from its menu or closes back to it */
     glove_screen |= khdays_shop_screen_draw(renderer);
+    khdays_composition_set_small(khdays_layout_small_screen(renderer)); /* (`small` in the compositions) */
     glove_screen |= khdays_camp_screen_draw(renderer);      /* Mission Mode's camp menu on one screen (camp.h) */
     glove_screen |= khdays_shop_screen_draw_over(renderer); /* Mission Mode's shop and menu into each other */
     /* the second display's picture under the load page, whose own list the game's would show there */
@@ -1326,6 +1329,10 @@ static int host_thread(void *unused)
         if (event.type == frame_event) {
             /* clear this first, so a frame published from now on sends its own event */
             SDL_SetAtomicInt(&frame_pending, 0);
+            if (renderer != NULL) {
+                /* before the picture is made from it (and again as the window draws) */
+                khdays_composition_set_small(khdays_layout_small_screen(renderer));
+            }
             if (SDL_GetAtomicInt(&mailbox) & FRESH) {
                 host_slot = SDL_SetAtomicInt(&mailbox, host_slot) & 3;
                 khdays_present_package(packages[host_slot]);

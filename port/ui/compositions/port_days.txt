@@ -402,12 +402,21 @@ stop
 [world-selector]
 screens upper
 brightness upper
-[world-selector if wide]
+[world-selector if wide !small]
 shape lower at right margin 0 0 6 0 scale 0.52 round 8 force
-[world-selector if !wide !narrow]
+[world-selector if !wide !narrow !small]
 shape lower at right margin 0 0 5 0 scale 0.45 round 8 force
-[world-selector if narrow]
+[world-selector if narrow !small]
 shape lower at right margin 0 0 4 0 scale 0.38 round 8 force
+# On a small screen (the AYANEO Pocket Air Mini's 4 inch 4:3, Jeff 2026-12-21: "impossibly tiny") the list
+# nearly twice as large, the world still seen in the room left of it, the bands larger too.
+[world-selector if small]
+shape lower at right margin 0 0 4 0 scale 0.72 round 8 force
+shape upper 0 0 128 16 at top-left scale 0.8
+shape upper 128 0 128 16 at top-right scale 0.8
+shape upper 120 0 4 16 at top-left scale 0.8 repeat x
+shape upper 0 176 256 16 at bottom-left margin 4 0 0 4 scale 0.8 round 6
+stop
 [world-selector]
 shape upper 0 0 128 16 at top-left scale 0.55
 shape upper 128 0 128 16 at top-right scale 0.55

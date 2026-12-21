@@ -228,6 +228,32 @@ static const Plan *plan(int language)
 #define STORY_SHAPES 64   /* the links' shapes (msg db 0x1b's 63) */
 static const char *const STORY_PLATE_NAMES[STORY_PLATES] = {"backing", "chara_plate", "deck_plate"};
 
+/* ---- The story's menu on a small screen ----------------------------------------------------------------
+ * Where the layout's 1920 x 1080 comes out small (the AYANEO Pocket Air Mini's 4 inch 4:3: its words about 1.5 mm
+ * high), its parts larger, each from a place of its own: the options' column on the left, Roxas's plate (his model
+ * with it) on the right, the top and bottom bands out in the black above and below the picture, the description
+ * larger in its band; the panels' plate, the block behind the plates and the panels' grid left out. Only with black
+ * bars that tall (a screen near 4:3): elsewhere the menu as it is. KHDAYS_LARGE_MENUS=1 or 0 says it whatever the
+ * screen. A zoom: x' = at + scale (x - from), in the layout's units. */
+#define SMALL_BAND_MOVE 170.0f   /* the bands moved out this far (the black above and below must have it) */
+typedef struct Zoom {
+    float scale, at_x, at_y, from_x, from_y;
+} Zoom;
+static const Zoom ZOOM_LIST = {1.6f, 30.0f, 80.0f, 120.0f, 240.0f};
+static const Zoom ZOOM_PLATE = {1.3f, 880.0f, 110.0f, 668.0f, 210.0f};
+static const Zoom ZOOM_TOP = {1.0f, 0.0f, -SMALL_BAND_MOVE, 0.0f, 0.0f};
+static const Zoom ZOOM_BOTTOM = {1.0f, 0.0f, SMALL_BAND_MOVE, 0.0f, 0.0f};
+static const Zoom ZOOM_DESCRIPTION = {1.3f, 520.0f, 890.0f + SMALL_BAND_MOVE, 520.0f, 890.0f};
+static SDL_AtomicInt small_menu; /* the window's thread decides it; the one-screen picture's reads it */
+
+static void zoom_rect(const Zoom *z, const float in[4], float out[4])
+{
+    out[0] = z->at_x + z->scale * (in[0] - z->from_x);
+    out[1] = z->at_y + z->scale * (in[1] - z->from_y);
+    out[2] = in[2] * z->scale;
+    out[3] = in[3] * z->scale;
+}
+
 typedef struct StoryPlan {
     int tried, ok;
     uint8_t *atlas; /* kept while the port runs: the picture's card keeps it by its address */
@@ -437,7 +463,7 @@ static void story_sheet_texels(double now, float out[4])
 }
 
 /* This moment's pieces of the picture: the pattern, the block, the two plates (with `plates`). */
-static int story_make_pieces(double now, int plates)
+static int story_make_pieces(double now, int plates, int small)
 {
     static const float whole[4] = {0, 0, KHDAYS_LAYOUT_W, KHDAYS_LAYOUT_H};
     float sheet[4];
@@ -446,7 +472,16 @@ static int story_make_pieces(double now, int plates)
     story_piece(&story_pieces[n++], whole, sheet);
     for (int k = 0; k < STORY_PLATES && plates; ++k) {
         if (stp.piece[k][2] > 0 && stp.at[k][2] > 0) {
-            story_piece(&story_pieces[n++], stp.at[k], stp.piece[k]);
+            if (small) {
+                float at[4];
+                if (k != 1) {
+                    continue; /* (small: Roxas's plate alone) */
+                }
+                zoom_rect(&ZOOM_PLATE, stp.at[k], at);
+                story_piece(&story_pieces[n++], at, stp.piece[k]);
+            } else {
+                story_piece(&story_pieces[n++], stp.at[k], stp.piece[k]);
+            }
         }
     }
     return n;
@@ -754,13 +789,17 @@ int khdays_overhaul_camp_model(KhdaysCampModel *out)
         /* the story's menu: its animated picture under the model, in its own window (see its plan); the Panels
          * page: its pattern alone, the DS's lower screen's card over it (see "The story's Panels page") */
         const double now = seconds_now();
+        const int small = SDL_GetAtomicInt(&small_menu); /* once: the plate and the model zoomed alike */
         memcpy(out->window, stp.model, sizeof(out->window));
+        if (small) {
+            zoom_rect(&ZOOM_PLATE, stp.model, out->window);
+        }
         out->atlas = stp.atlas;
         out->atlas_w = stp.w;
         out->atlas_h = stp.h;
         out->ground = 0x0e0808u;
         out->pieces = story_pieces;
-        out->piece_count = story_make_pieces(now, !v.panels);
+        out->piece_count = story_make_pieces(now, !v.panels, small);
         if (v.panels) {
             float dx;
             out->cards = 1;
@@ -3922,6 +3961,45 @@ static void story_plates(const KhdaysLayoutFrame *fr, const float *clip, float a
     }
 }
 
+/* `fr` with the zoom `z` in it. */
+static KhdaysLayoutFrame zoomed(const KhdaysLayoutFrame *fr, const Zoom *z)
+{
+    KhdaysLayoutFrame f = *fr;
+    f.scale = fr->scale * z->scale;
+    f.ox = fr->ox + fr->scale * (z->at_x - z->scale * z->from_x);
+    f.oy = fr->oy + fr->scale * (z->at_y - z->scale * z->from_y);
+    return f;
+}
+
+/* Whether the story's menu is drawn as on a small screen (see its plan): a small screen with the black bars `fr`
+ * leaves above and below the picture tall enough for the bands (KHDAYS_LARGE_MENUS says it whatever). */
+static int small_screen(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr)
+{
+    const char *said = SDL_getenv("KHDAYS_LARGE_MENUS");
+    if (said != NULL && said[0] != '\0') {
+        return said[0] == '1';
+    }
+    return fr->scale > 0.0f && fr->oy / fr->scale >= SMALL_BAND_MOVE && khdays_layout_small_screen(renderer);
+}
+
+/* The small screen's backdrop: the pattern over the whole window but for Roxas's plate, zoomed, where the
+ * one-screen picture shows (the plate and the model, see story_make_pieces); the other plates left out. */
+static void story_backdrop_small(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, double now)
+{
+    const float top = -fr->oy / fr->scale, bottom = KHDAYS_LAYOUT_H + fr->oy / fr->scale;
+    float m[4];
+    zoom_rect(&ZOOM_PLATE, stp.at[1], m);
+    {
+        const float strips[4][4] = {{0, top, KHDAYS_LAYOUT_W, m[1] - top},
+                                    {0, m[1] + m[3], KHDAYS_LAYOUT_W, bottom - m[1] - m[3]},
+                                    {0, m[1], m[0], m[3]},
+                                    {m[0] + m[2], m[1], KHDAYS_LAYOUT_W - m[0] - m[2], m[3]}};
+        for (int i = 0; i < 4 && fl.pattern != NULL; ++i) {
+            files_pattern_part(renderer, fr, now, strips[i][0], strips[i][1], strips[i][2], strips[i][3], 1.0f);
+        }
+    }
+}
+
 /* The picture again, at the window's resolution: the pattern drifting as the Files pages and the save page draw
  * it (files_pattern_part, the same at the same moment: the picture's own, made at the 3D's scale and
  * stretched, looked a little off beside theirs), the block and the plates at `plates`, all around Roxas's plate,
@@ -4305,6 +4383,10 @@ static void story_status(const KhdaysLayoutFrame *fr, const KhdaysCampView *v)
             khdays_layout_utf8(value, wide, 32);
             camp_text(fr, wide, at[2], at[3], at[4] * STORY_VALUE_SIZE, stp.stat_colour[r], 1);
         }
+    }
+    if (SDL_GetAtomicInt(&small_menu)) {
+        story_tokens(fr, v);
+        return; /* (small: the panels' plate left out) */
     }
     if (stp.deck_title[2] > 0) {
         camp_text(fr, v->story ? s.story_option[STORY_PANELS_OPTION] : s.option[MISSION_PANELS_OPTION],
@@ -5232,6 +5314,46 @@ static void draw_switch(SDL_Renderer *renderer, KhdaysLayoutFrame *fr, const Khd
  * which keeps that picture over everything until the shop is lit; the shop closing, it keeps its own over
  * the menu until the menu is back and lit, the menu opening without its curtain. */
 #define SHOP_DESCRIPTION 29
+/* The story's menu on a small screen (see its plan): story_menu_group's and story_numbers' parts each in its
+ * zoom's place. */
+static void story_menu_small(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, const KhdaysCampView *v, double now)
+{
+    const KhdaysLayoutFrame list = zoomed(fr, &ZOOM_LIST), plate = zoomed(fr, &ZOOM_PLATE),
+                            top = zoomed(fr, &ZOOM_TOP), bottom = zoomed(fr, &ZOOM_BOTTOM),
+                            description = zoomed(fr, &ZOOM_DESCRIPTION);
+    float tw = 0, th = 0;
+    story_backdrop_small(renderer, fr, now);
+    SDL_GetTextureSize(s.backdrop, &tw, &th);
+    {
+        /* the bands, as files_bands draws them, each moved out */
+        const float bands[2][2] = {{0, 192}, {856, KHDAYS_LAYOUT_H - 856}};
+        for (int i = 0; i < 2; ++i) {
+            const SDL_FRect src = {0, bands[i][0] * th / KHDAYS_LAYOUT_H, tw, bands[i][1] * th / KHDAYS_LAYOUT_H};
+            const SDL_FRect dst = khdays_layout_to_window(i == 0 ? &top : &bottom, 0, bands[i][0], KHDAYS_LAYOUT_W,
+                                                          bands[i][1]);
+            SDL_RenderTexture(renderer, s.backdrop, &src, &dst);
+        }
+    }
+    story_list(&list, v, 0.0f, 1.0f, 1, now);
+    big_digits(&bottom, v->munny, place("munny"), s.munny_colour);
+    hearts_word(&bottom);
+    big_digits(&bottom, v->hearts, place("hearts"), s.hearts_colour);
+    draw_settings_key(&top);
+    menu_sub_button(&top, v);
+    story_status(&plate, v);
+    draw_description(&description, v);
+    if (v->question) {
+        draw_answers(&bottom, v); /* under the question, its band's */
+    }
+    draw_prompt(&bottom, v);
+    if (v->story) {
+        story_day(&top, v);
+    } else {
+        draw_members(&top, v);
+        draw_notice(&top, v);
+    }
+}
+
 static int to_shop;         /* 1 the menu hands the window over this picture, 2 handed over */
 static int16_t shop_master; /* the game's fade at the last picture of the menu */
 
@@ -5243,6 +5365,8 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
     const int got = camp_view_now(&v, &drawn_lists);
     const int handing = khdays_shop_screen_handing();
     sp.covers = 0;
+    SDL_SetAtomicInt(&small_menu, 0); /* (the story's menu says it again below when it draws itself: its pages and their
+                                       * switches drawn as they are, the one-screen picture with them) */
     khdays_camp_set_panels_drawn(0);  /* (the story's menu says it again below when it draws its panels) */
     khdays_camp_set_preview_drawn(0); /* (and the Panels page, its status card showing the panel held's changes) */
     khdays_camp_set_files_drawn(0);   /* (and the Files page) */
@@ -5401,11 +5525,16 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
         s.page_top = 0;
         story_drawn(now);
         khdays_camp_set_panels_drawn(story_panel_pages(&v)); /* (Y turns their pages here) */
-        story_backdrop(renderer, &fr, now, 1.0f, 1.0f);
-        files_bands(renderer, &fr);
-        story_list(&fr, &v, 0.0f, 1.0f, 1, now);
-        story_numbers(&fr, &v);
-        story_menu_group(&fr, &v, 1);
+        SDL_SetAtomicInt(&small_menu, small_screen(renderer, &fr));
+        if (SDL_GetAtomicInt(&small_menu)) {
+            story_menu_small(renderer, &fr, &v, now);
+        } else {
+            story_backdrop(renderer, &fr, now, 1.0f, 1.0f);
+            files_bands(renderer, &fr);
+            story_list(&fr, &v, 0.0f, 1.0f, 1, now);
+            story_numbers(&fr, &v);
+            story_menu_group(&fr, &v, 1);
+        }
     } else {
         s.page_top = 0;
         draw_strips(renderer, &fr);

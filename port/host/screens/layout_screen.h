@@ -98,6 +98,10 @@ void khdays_layout_end(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr);
  * around the picture. */
 void khdays_layout_begin_over(SDL_Renderer *renderer, KhdaysLayoutFrame *fr);
 SDL_FRect khdays_layout_to_window(const KhdaysLayoutFrame *fr, float x, float y, float w, float h);
+/* Whether the window is a small screen: the layout's 1920 x 1080 fitted in it comes out small (a layout unit under
+ * about 0.055 mm, the AYANEO Pocket Air Mini's 4 inch 4:3), Android only; KHDAYS_LARGE_MENUS=1 or 0 says it
+ * whatever the screen. The window's thread. */
+int khdays_layout_small_screen(SDL_Renderer *renderer);
 
 void khdays_layout_draw_piece(const KhdaysLayout *l, const KhdaysLayoutFrame *fr, const char *name, float x, float y,
                               float w, float h, float alpha);

@@ -10,7 +10,8 @@ from the port's own, `port/ui/compositions/port_days.txt` (`port/ui/composition.
 
 The file starts with `units port`, then sections
 `[<situation> [if <condition> ...]]` -- a condition is a state, `!` before it for
-its absence, `wide` (16:9 or wider) or `narrow` (4:3) -- taken in the file's
+its absence, `wide` (16:9 or wider), `narrow` (4:3) or `small` (a small screen,
+`host/screens/layout_screen.h` `khdays_layout_small_screen`) -- taken in the file's
 order while their conditions hold. Their lines:
 
 | Line | What it does |

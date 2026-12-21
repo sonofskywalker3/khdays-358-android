@@ -45,6 +45,8 @@ const unsigned char khdays_compositions_port[] =
     "shape3d all 0 0 256 192 at centre scale fixed(1)\n"
     "[pause]\n"
     "menu\n"
+    "[title if small]\n"
+    "screens upper\n"
     "[title if wide]\n"
     "screens side-by-side\n"
     "[title if narrow]\n"
@@ -141,8 +143,8 @@ static void check_place(const KhdaysShape *s, float x1, float y1, float w, float
 }
 
 /* The test's compositions at 4:3, 16:10 and 16:9 and HUD sizes 1, 4 and 8: lengths, `fixed`, scales,
- * corners and margins, `cover`, `at-most`, the 3D shapes, `menu` and the common rule, `wide` and
- * `narrow`. */
+ * corners and margins, `cover`, `at-most`, the 3D shapes, `menu` and the common rule, `wide`, `narrow` and
+ * `small`. */
 static void test_places(void)
 {
     static const int columns[] = {256, 308, 342};
@@ -213,6 +215,11 @@ static void test_places(void)
             CHECK(comp.screens == (columns[n] == 342   ? KHDAYS_SCREENS_SIDE_BY_SIDE
                                    : columns[n] == 256 ? KHDAYS_SCREENS_STACKED
                                                        : KHDAYS_SCREENS_LOWER));
+            /* `small`: whatever the width */
+            khdays_composition_set_small(1);
+            khdays_composition_for(&title, columns[n], &comp);
+            CHECK(comp.screens == KHDAYS_SCREENS_UPPER);
+            khdays_composition_set_small(0);
         }
     }
     khdays_composition_set_hud_size(4);

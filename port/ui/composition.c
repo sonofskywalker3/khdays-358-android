@@ -101,12 +101,13 @@ typedef struct Directive {
 typedef struct Condition {
     int state; /* KHDAYS_ST_*, or -1 for the picture's width or a mod */
     int negate;
-    int width; /* 1 `wide` (16:9 or wider), 2 `narrow` (4:3); 0 none */
+    int width; /* 1 `wide` (16:9 or wider), 2 `narrow` (4:3), 3 `small` (a small screen); 0 none */
     int mod;   /* `mod-<id>`: a mod of the port's features installed (runtime/mods/installed.h): its id + 1; 0 none */
 } Condition;
 
 /* The picture's columns the compositions are made for this frame (`wide`, `narrow`). */
 static int current_columns = 256;
+static SDL_AtomicInt small_screen; /* `small` (khdays_composition_set_small) */
 #define WIDE_COLUMNS 336 /* 16:9's 342 and wider; 16:10's 308 is neither wide nor narrow */
 
 typedef struct Section {
@@ -717,9 +718,9 @@ static int read_section(char **t, int n, const char **why)
         c.width = 0;
         c.mod = 0;
         c.state = khdays_situation_state_named(w, (int)strlen(w));
-        if (strcmp(w, "wide") == 0 || strcmp(w, "narrow") == 0) {
+        if (strcmp(w, "wide") == 0 || strcmp(w, "narrow") == 0 || strcmp(w, "small") == 0) {
             c.state = -1;
-            c.width = w[0] == 'w' ? 1 : 2;
+            c.width = w[0] == 'w' ? 1 : w[0] == 'n' ? 2 : 3;
         } else if (strncmp(w, "mod-", 4) == 0 && khdays_mod_named(w + 4) >= 0) {
             c.state = -1;
             c.mod = khdays_mod_named(w + 4) + 1;
@@ -1008,6 +1009,7 @@ static int holds(const Section *s, const KhdaysSituation *situation)
         const int truth = c->state >= 0   ? (int)((situation->states >> c->state) & 1u)
                           : c->mod != 0   ? khdays_mod_installed(c->mod - 1)
                           : c->width == 1 ? current_columns >= WIDE_COLUMNS
+                          : c->width == 3 ? SDL_GetAtomicInt(&small_screen)
                                           : current_columns <= 256;
         if (truth == c->negate) {
             return 0;
@@ -2062,6 +2064,11 @@ void khdays_composition_for(const KhdaysSituation *situation, int columns, Khday
     out->shape3d_count = shape3d_count;
     last_animation = shown;
     khdays_hud_layout_end();
+}
+
+void khdays_composition_set_small(int small)
+{
+    SDL_SetAtomicInt(&small_screen, small != 0);
 }
 
 void khdays_composition_set_hud_size(int size)

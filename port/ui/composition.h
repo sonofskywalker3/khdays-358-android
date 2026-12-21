@@ -110,6 +110,9 @@ void khdays_composition_set_hud_size(int size);
 void khdays_composition_set_hud_options(unsigned options);
 /* The HUD's factor its size gives (1 at the default size 4). */
 float khdays_composition_hud_factor(void);
+/* Whether the window is a small screen (host/screens/layout_screen.h khdays_layout_small_screen): `small` in the
+ * compositions' conditions. Any thread. */
+void khdays_composition_set_small(int small);
 int khdays_composition_columns(void);
 
 /* The inputs the player has for `action` on the device played, as icons are named (`icon`), in

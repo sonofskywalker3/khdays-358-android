@@ -379,6 +379,33 @@ void khdays_layout_end(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr)
     SDL_SetRenderLogicalPresentation(renderer, fr->logical_w, fr->logical_h, fr->mode);
 }
 
+#define SMALL_MM_PER_UNIT 0.055f
+#define MM_PER_INCH 25.4f
+#define DP_PER_INCH 160.0f /* Android's: a display scale of 1 */
+
+int khdays_layout_small_screen(SDL_Renderer *renderer)
+{
+    const char *said = SDL_getenv("KHDAYS_LARGE_MENUS");
+    if (said != NULL && said[0] != '\0') {
+        return said[0] == '1';
+    }
+#ifdef SDL_PLATFORM_ANDROID
+    {
+        int w = 0, h = 0;
+        const float density = SDL_GetWindowDisplayScale(SDL_GetRenderWindow(renderer));
+        float scale;
+        if (!SDL_GetCurrentRenderOutputSize(renderer, &w, &h) || density <= 0.0f || w <= 0 || h <= 0) {
+            return 0;
+        }
+        scale = fminf((float)w / KHDAYS_LAYOUT_W, (float)h / KHDAYS_LAYOUT_H);
+        return scale / (density * DP_PER_INCH) * MM_PER_INCH < SMALL_MM_PER_UNIT;
+    }
+#else
+    (void)renderer;
+    return 0;
+#endif
+}
+
 SDL_FRect khdays_layout_to_window(const KhdaysLayoutFrame *fr, float x, float y, float w, float h)
 {
     SDL_FRect r;
