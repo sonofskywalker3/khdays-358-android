@@ -406,6 +406,15 @@ int khdays_layout_small_screen(SDL_Renderer *renderer)
 #endif
 }
 
+KhdaysLayoutFrame khdays_layout_zoomed(const KhdaysLayoutFrame *fr, const KhdaysLayoutZoom *z)
+{
+    KhdaysLayoutFrame f = *fr;
+    f.scale = fr->scale * z->scale;
+    f.ox = fr->ox + fr->scale * (z->at_x - z->scale * z->from_x);
+    f.oy = fr->oy + fr->scale * (z->at_y - z->scale * z->from_y);
+    return f;
+}
+
 SDL_FRect khdays_layout_to_window(const KhdaysLayoutFrame *fr, float x, float y, float w, float h)
 {
     SDL_FRect r;

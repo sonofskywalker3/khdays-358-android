@@ -102,6 +102,12 @@ SDL_FRect khdays_layout_to_window(const KhdaysLayoutFrame *fr, float x, float y,
  * about 0.055 mm, the AYANEO Pocket Air Mini's 4 inch 4:3), Android only; KHDAYS_LARGE_MENUS=1 or 0 says it
  * whatever the screen. The window's thread. */
 int khdays_layout_small_screen(SDL_Renderer *renderer);
+/* A part of a screen drawn larger in a place of its own (a small screen's): x' = at + scale (x - from), in the
+ * layout's units; khdays_layout_zoomed gives the frame that draws so. */
+typedef struct KhdaysLayoutZoom {
+    float scale, at_x, at_y, from_x, from_y;
+} KhdaysLayoutZoom;
+KhdaysLayoutFrame khdays_layout_zoomed(const KhdaysLayoutFrame *fr, const KhdaysLayoutZoom *z);
 
 void khdays_layout_draw_piece(const KhdaysLayout *l, const KhdaysLayoutFrame *fr, const char *name, float x, float y,
                               float w, float h, float alpha);

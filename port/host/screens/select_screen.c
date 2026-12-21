@@ -370,6 +370,43 @@ static void draw_places(const KhdaysLayoutFrame *fr, const KhdaysSelectView *v)
     }
 }
 
+/* On a small screen (layout_screen.h khdays_layout_small_screen, with black above and below the picture: a screen
+ * near 4:3) the parts larger, each in a place of its own: the heading and the help in the black above, the chosen
+ * character's face, name and gauges 1.3x on the left, the grid a little smaller on the right (its faces need no
+ * more), the places' plates in a row across the black below, the art over the whole window. */
+#define SMALL_ROOM 130.0f /* the black above the picture it needs, in the layout's units */
+static const KhdaysLayoutZoom ZOOM_HEADING = {1.25f, 80.0f, -80.0f, 80.0f, 55.0f};
+static const KhdaysLayoutZoom ZOOM_HELP = {1.25f, 1660.0f, -80.0f, 1840.0f, 56.0f}; /* clear of the touch gear */
+static const KhdaysLayoutZoom ZOOM_RULE = {1.0f, 0.0f, -130.0f, 0.0f, 0.0f};
+static const KhdaysLayoutZoom ZOOM_CHOSEN = {1.3f, 30.0f, 0.0f, 80.0f, 150.0f}; /* "The King" clear of the grid */
+static const KhdaysLayoutZoom ZOOM_PLATES = {1.05f, 20.0f, 1140.0f, 80.0f, 960.0f}; /* four across the window */
+static const KhdaysLayoutZoom ZOOM_GRID = {0.88f, 1085.0f, 0.0f, 900.0f, 150.0f};
+
+static int small_screen(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr)
+{
+    const char *said = SDL_getenv("KHDAYS_LARGE_MENUS");
+    if (said != NULL && said[0] != '\0') {
+        return said[0] == '1';
+    }
+    return fr->scale > 0.0f && fr->oy / fr->scale >= SMALL_ROOM && khdays_layout_small_screen(renderer);
+}
+
+/* The art over the whole window (`above` layout units of black above and below the picture), cut at its sides. */
+static void art_over_window(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, float above)
+{
+    float tw = 0, th = 0;
+    if (s.art == NULL || !SDL_GetTextureSize(s.art, &tw, &th)) {
+        return;
+    }
+    {
+        const float h = KHDAYS_LAYOUT_H + 2 * above, keep = KHDAYS_LAYOUT_H / h; /* the art's width kept */
+        const SDL_FRect src = {tw * (1.0f - keep) / 2, 0, tw * keep, th};
+        const SDL_FRect dst = khdays_layout_to_window(fr, 0, -above, KHDAYS_LAYOUT_W, h);
+        SDL_RenderTexture(renderer, s.art, &src, &dst);
+        khdays_layout_draw_piece(&s.layout, fr, "veil", 0, -above, KHDAYS_LAYOUT_W, h, 1.0f);
+    }
+}
+
 int khdays_select_screen_draw(SDL_Renderer *renderer)
 {
     KhdaysSelectView v;
@@ -391,6 +428,28 @@ int khdays_select_screen_draw(SDL_Renderer *renderer)
         return 0;
     }
     khdays_layout_begin(renderer, &fr);
+    if (small_screen(renderer, &fr)) {
+        const KhdaysLayoutFrame heading = khdays_layout_zoomed(&fr, &ZOOM_HEADING),
+                                help = khdays_layout_zoomed(&fr, &ZOOM_HELP), top = khdays_layout_zoomed(&fr, &ZOOM_RULE),
+                                chosen = khdays_layout_zoomed(&fr, &ZOOM_CHOSEN),
+                                grid = khdays_layout_zoomed(&fr, &ZOOM_GRID);
+        const float *rule = place("rule");
+        art_over_window(renderer, &fr, fr.oy / fr.scale);
+        line(&heading, "heading", khdays_layout_string(&s.strings, v.heading), 0, 0);
+        line(&help, "help", khdays_layout_string(&s.strings, v.help), 0, 0);
+        if (rule[2] > 0) {
+            khdays_layout_fill_rounded(renderer, &top, rule[0], rule[1], rule[2], rule[3], 0, WHITE, 0.47f);
+        }
+        draw_chosen(&chosen, &v);
+        draw_grid(&grid, &v);
+        {
+            const KhdaysLayoutFrame plates = khdays_layout_zoomed(&fr, &ZOOM_PLATES);
+            draw_places(&plates, &v);
+        }
+        khdays_layout_shade(renderer, v.master);
+        khdays_layout_end(renderer, &fr);
+        return 1;
+    }
     if (s.art != NULL) {
         const SDL_FRect all = khdays_layout_to_window(&fr, 0, 0, KHDAYS_LAYOUT_W, KHDAYS_LAYOUT_H);
         SDL_RenderTexture(renderer, s.art, NULL, &all);
