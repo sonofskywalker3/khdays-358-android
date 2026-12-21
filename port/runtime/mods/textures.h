@@ -74,6 +74,9 @@ const char *khdays_textures_dump_dir(void);
 /* Whether the replacements are drawn: the video settings' "HD graphics",
  * or KHDAYS_HD_GRAPHICS=1 without a window. */
 int khdays_textures_hd(void);
+/* ... and of them the 3D's replacement textures, or the 2D's tiles and pictures (KHDAYS_HD_PARTS) */
+int khdays_textures_hd_3d(void);
+int khdays_textures_hd_2d(void);
 
 /* `rgba` (8-bit RGBA, red first, rows top to bottom; kept, never freed) as
  * a texture drawn instead under `name` -- a mod's model's own (models.h), a 3D

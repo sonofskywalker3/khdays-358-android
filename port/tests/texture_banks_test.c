@@ -86,6 +86,11 @@ int khdays_textures_hd(void)
     return 0;
 }
 
+int khdays_textures_hd_3d(void)
+{
+    return 0;
+}
+
 int khdays_textures_mod_replacement(const char *name, uint32_t param)
 {
     (void)name;

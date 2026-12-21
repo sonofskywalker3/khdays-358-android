@@ -188,7 +188,7 @@ static void map_page(const u8 *at, int bank, u32 bank_offset, int hd, int by_she
 void khdays_tiles2d_map(const KhdaysVramPages *pages, const uint32_t *memory_version, uint32_t *out,
                         uint32_t *out_version)
 {
-    const int hd = khdays_textures_hd();
+    const int hd = khdays_textures_hd_2d();
     const int dump = khdays_textures_dump_dir()[0] != '\0';
     const int movies = khdays_video_kept();
     if (trace < 0) {

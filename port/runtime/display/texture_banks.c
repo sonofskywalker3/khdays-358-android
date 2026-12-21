@@ -394,7 +394,7 @@ int32_t khdays_texture_banks_replacement(int32_t bank, uint32_t param, uint32_t 
             return b->known[i].replacement;
         }
     }
-    if (khdays_textures_hd()) {
+    if (khdays_textures_hd_3d()) {
         id = mod_texture(b, param, pltt);
     }
     if (id < 0) {

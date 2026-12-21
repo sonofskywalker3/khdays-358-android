@@ -68,6 +68,35 @@ int khdays_textures_hd(void)
     return hd_on();
 }
 
+/* KHDAYS_HD_PARTS=3d or 2d (for measuring what each costs): only that part of the HD graphics drawn, the 3D's
+ * replacement textures (texture_banks.c) or the 2D's tiles and pictures (tiles2d.c); unset, both. */
+static int hd_part(char part)
+{
+    static int parts = -1; /* bit 0: 3D, bit 1: 2D */
+    if (parts < 0) {
+        const char *v = getenv("KHDAYS_HD_PARTS");
+        parts = v == NULL || *v == '\0' ? 3 : (strstr(v, "3d") != NULL) | (strstr(v, "2d") != NULL) << 1;
+        fprintf(stderr, "textures: HD parts %d (KHDAYS_HD_PARTS=%s)\n", parts, v != NULL ? v : "");
+    }
+    return (parts & (part == '3' ? 1 : 2)) != 0;
+}
+
+int khdays_textures_hd_3d(void)
+{
+    return khdays_textures_hd() && hd_part('3');
+}
+
+int khdays_textures_hd_2d(void)
+{
+    return khdays_textures_hd() && hd_part('2');
+}
+
+/* whether the 3D's replacement textures are drawn (the polygons' textures below and texture_banks.c's) */
+static int hd3_on(void)
+{
+    return hd_on() && hd_part('3');
+}
+
 /* --- What a polygon's texture is -------------------------------------------- */
 
 /* Where byte `address` of `area` is: the bank and the offset into it; -1
@@ -136,7 +165,7 @@ static int stale(const Seen *s)
         if (s->banks[k] >= 0 && khdays_origin_bank_changes(s->banks[k]) != s->changes[k])
             return 1;
     }
-    return s->hd != hd_on();
+    return s->hd != hd3_on();
 }
 
 static Seen *seen;
@@ -592,7 +621,7 @@ void khdays_textures_shown(const KhdaysG3dList *list)
             return;
         }
         s->named = name_of(param, pltt, name, sizeof(name), s->banks);
-        s->hd = hd_on();
+        s->hd = hd3_on();
         s->replacement = s->named && s->hd ? replacement_for(name, param) : -1;
         if (trace) {
             if (s->named) {
