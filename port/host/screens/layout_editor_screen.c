@@ -113,6 +113,10 @@ static void items(void)
     }
     if (with_controls) {
         for (size_t c = 0; !khdays_touch_edit_can_resize() && c < sizeof(moved_controls) / sizeof(moved_controls[0]); ++c) {
+            if ((moved_controls[c] == KHDAYS_TOUCH_L || moved_controls[c] == KHDAYS_TOUCH_R) &&
+                !khdays_devices_profile()->touch.shoulders) {
+                continue; /* L and R turned off: not on the screen, so nothing to move */
+            }
             KhdaysEditorItem *it = &editor.item[editor.count++];
             const KhdaysTouchBox *b = &controls.box[moved_controls[c]];
             it->kind = ITEM_CONTROL;

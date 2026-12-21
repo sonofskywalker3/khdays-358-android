@@ -1537,6 +1537,7 @@ void khdays_touch_default(KhdaysTouch *t)
     t->vibration = 1;
     t->stylus = 0;
     t->style = 0;
+    t->shoulders = 0;
 }
 
 /* [touch]: the on-screen controls. A value not understood leaves the default. */
@@ -1563,6 +1564,8 @@ static void read_touch(Reader *r, const char *key, const char *value, const char
         t->vibration = SDL_strcasecmp(value, "on") == 0;
     } else if (SDL_strcasecmp(key, "stylus") == 0) {
         t->stylus = SDL_strcasecmp(value, "on") == 0;
+    } else if (SDL_strcasecmp(key, "shoulders") == 0) {
+        t->shoulders = SDL_strcasecmp(value, "on") == 0;
     } else if (SDL_strcasecmp(key, "style") == 0) {
         t->style = end != value && *end == '\0' ? (int)n - 1 : t->style;
     } else {
@@ -2113,9 +2116,12 @@ int khdays_profile_save(const KhdaysProfile *p, const char *path, KhdaysNotice n
             "# stylus: a finger on the lower screen's part of the picture is the DS's stylus\n"
             "stylus = %s\n"
             "# style: the buttons' look, 1 to 8\n"
-            "style = %d\n",
+            "style = %d\n"
+            "# shoulders: the L and R buttons shown\n"
+            "shoulders = %s\n",
             modes[p->touch.mode], layouts[p->touch.layout], p->touch.opacity, p->touch.size,
-            p->touch.vibration ? "on" : "off", p->touch.stylus ? "on" : "off", p->touch.style + 1);
+            p->touch.vibration ? "on" : "off", p->touch.stylus ? "on" : "off", p->touch.style + 1,
+            p->touch.shoulders ? "on" : "off");
         for (int i = 0; i < KHDAYS_TOUCH_CONTROLS_KEPT; ++i) {
             const KhdaysHudPlace *c = &p->touch.control[i];
             if (c->set) {

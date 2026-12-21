@@ -39,7 +39,7 @@ static float box_reach(const KhdaysTouchBox *b)
 static int in_control(const KhdaysTouchInput *t, int control, float x, float y)
 {
     const KhdaysTouchBox *b = &t->layout.box[control];
-    return khdays_touch_in_box(b, x, y, box_reach(b));
+    return b->x1 > b->x0 && khdays_touch_in_box(b, x, y, box_reach(b)); /* (an empty box: a control turned off) */
 }
 
 static int deck_row_at(const KhdaysTouchInput *t, float x, float y)

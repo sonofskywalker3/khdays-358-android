@@ -45,6 +45,7 @@
 static KhdaysTouchInput input;
 static KhdaysTouchScreen screen_now;
 static int layout_now = -1;
+static int shoulders_now = -1;
 static int hud_published;
 static int editing;           /* the layout editor has the places */
 static int shown;             /* the controls are on the screen */
@@ -91,7 +92,7 @@ static void tell_view(int mode)
         memcpy(&s.boxes[(KHDAYS_TOUCH_CONTROLS + r) * 4], &input.deck_rows[r], 4 * sizeof(float));
     }
     if ((mode == KHDAYS_TOUCH_MODE_MENU || mode == KHDAYS_TOUCH_MODE_EVENT) && !editing && !khdays_present_one_picture() &&
-        p->touch.layout != KHDAYS_TOUCH_LAYOUT_CUSTOM) {
+        p->touch.layout != KHDAYS_TOUCH_LAYOUT_CUSTOM && p->touch.shoulders) {
         /* both screens shown whole, as wide as the window: L and R in its top corners, clear of the picture */
         const KhdaysTouchBox *l = &input.layout.box[KHDAYS_TOUCH_L], *r = &input.layout.box[KHDAYS_TOUCH_R];
         const KhdaysTouchBox top_l = {l->x0, l->x0, l->x1, l->x0 + l->y1 - l->y0};
@@ -243,11 +244,23 @@ float khdays_touch_density(SDL_Renderer *renderer)
     return density > 0.0f ? density : DEFAULT_DENSITY;
 }
 
+/* L and R turned off (the default): no box, so neither drawn, pressed nor edited; the HUD stays where the layout put
+ * it, worked out before this */
+static void hide_shoulders(void)
+{
+    if (!khdays_devices_profile()->touch.shoulders) {
+        const KhdaysTouchBox none = {0.0f, 0.0f, 0.0f, 0.0f};
+        input.layout.box[KHDAYS_TOUCH_L] = none;
+        input.layout.box[KHDAYS_TOUCH_R] = none;
+    }
+}
+
 void khdays_touch_edit(const KhdaysTouchLayout *layout)
 {
     editing = layout != NULL;
     if (layout != NULL) {
         input.layout = *layout;
+        hide_shoulders();
     } else {
         layout_now = -1;
     }
@@ -276,14 +289,16 @@ static void place(SDL_Renderer *renderer)
     s.columns = khdays_present_columns();
     s.hud = khdays_composition_hud_factor();
     layout = preview.density > 0.0f ? preview.layout : p->touch.layout;
-    if (memcmp(&s, &screen_now, sizeof(s)) != 0 || layout != layout_now) {
+    if (memcmp(&s, &screen_now, sizeof(s)) != 0 || layout != layout_now || p->touch.shoulders != shoulders_now) {
         screen_now = s;
         layout_now = layout;
+        shoulders_now = p->touch.shoulders;
         if (layout == KHDAYS_TOUCH_LAYOUT_CUSTOM) {
             khdays_touch_layout_custom(&s, p->hud_layout.custom ? p->hud_layout.place : NULL, p->touch.control, &input.layout);
         } else {
             khdays_touch_layout_make(layout, &s, &input.layout);
         }
+        hide_shoulders();
         input.stick_radius = (input.layout.box[KHDAYS_TOUCH_STICK].x1 - input.layout.box[KHDAYS_TOUCH_STICK].x0) / 2.0f;
         input.stick_zone = s.w * STICK_ZONE;
         input.tap_travel = TAP_TRAVEL * density;
@@ -464,6 +479,9 @@ typedef struct Ink {
 static void pill_control(SDL_Renderer *renderer, const Ink *ink, int control, unsigned held, const char *s)
 {
     const KhdaysTouchBox *b = &input.layout.box[control];
+    if (b->x1 <= b->x0) {
+        return; /* not shown (L and R turned off) */
+    }
     pill(renderer, b, (held >> control) & 1u ? ink->pressed : ink->fill, ink->edge, ink->line);
     label(renderer, (b->x0 + b->x1) / 2.0f, (b->y0 + b->y1) / 2.0f, (b->y1 - b->y0) * 0.55f, ink->text, s);
 }

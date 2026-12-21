@@ -546,6 +546,15 @@ static void test_settings_file(void)
     khdays_profile_load(&p, path, count_notice);
     CHECK(!p.gameplay.stop_magic);
 
+    /* The touch L and R: off unless turned on; written back. */
+    CHECK(load_text("", &q) == 0 && !q.touch.shoulders);
+    load_text("[touch]\nshoulders = on\n", &q);
+    CHECK(q.touch.shoulders);
+    path_of("touch.ini", path, sizeof(path));
+    khdays_profile_save(&q, path, count_notice);
+    khdays_profile_load(&p, path, count_notice);
+    CHECK(p.touch.shoulders);
+
     /* Unknown sections, keys and inputs: ignored with a notice each. */
     CHECK(load_text("[future]\nport = 3\n", &q) == 1);
     CHECK(load_text("[video]\nscale = 3\n", &q) == 1);

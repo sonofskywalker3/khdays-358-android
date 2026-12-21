@@ -726,6 +726,9 @@ static const char *const texts[TXT_COUNT][5] = {
                                " i punti di tocco del gioco, non i menu ridisegnati del port.",
                                "Un dedo en la parte de la imagen con la pantalla inferior toca ahí la pantalla de la DS. Temprano:"
                                " los puntos táctiles del juego, no los menús redibujados del port."},
+    [TXT_TOUCH_SHOULDERS] = {"L and R buttons", "Boutons L et R", "L- und R-Tasten", "Pulsanti L e R", "Botones L y R"},
+    [TXT_TOUCH_SHOULDERS_NOTE] = {"Shows L and R on the screen.", "Affiche L et R à l'écran.", "Zeigt L und R auf dem Bildschirm.",
+                                  "Mostra L e R sullo schermo.", "Muestra L y R en la pantalla."},
     [TXT_TOUCH_STYLE] = {"Controls style", "Style des commandes", "Stil der Tasten", "Stile dei comandi", "Estilo de los controles"},
     [TXT_TOUCH_STYLE_NOTE] = {"The buttons' look. Art by Kenney (kenney.nl), controls based on Cemu's.",
                               "L'apparence des boutons. Dessins de Kenney (kenney.nl), commandes d'après Cemu.",

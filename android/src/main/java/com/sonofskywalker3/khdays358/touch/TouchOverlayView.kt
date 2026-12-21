@@ -183,8 +183,10 @@ class TouchOverlayView(context: Context) : View(context) {
             { bits -> faceBits = bits },
             box(TouchOverlay.FACE),
         )
-        inputs += button(TouchOverlay.L, art, ControlArt.Shape.WIDE, art.icon("button_l"), holds(DsButton.L))
-        inputs += button(TouchOverlay.R, art, ControlArt.Shape.WIDE, art.icon("button_r"), holds(DsButton.R))
+        if (box(TouchOverlay.L).width() > 0) { // an empty box: L and R turned off ([touch] shoulders)
+            inputs += button(TouchOverlay.L, art, ControlArt.Shape.WIDE, art.icon("button_l"), holds(DsButton.L))
+            inputs += button(TouchOverlay.R, art, ControlArt.Shape.WIDE, art.icon("button_r"), holds(DsButton.R))
+        }
         inputs += button(TouchOverlay.SELECT, art, ControlArt.Shape.WIDE, selectLabel, holds(DsButton.SELECT))
         inputs += start
         if (showGear) {
