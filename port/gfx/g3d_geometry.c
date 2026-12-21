@@ -1241,12 +1241,20 @@ static void into_drawing_order(List *l)
     into_drawing_order_with(l, &order, &order_capacity, 1);
 }
 
+#if defined(_MSC_VER)
+#define THREAD_OWN __declspec(thread)
+#else
+#define THREAD_OWN _Thread_local
+#endif
+
 int khdays_g3d_finish(const KhdaysG3dList *from, const KhdaysG3dPreVertex *vertices, KhdaysG3dList *out)
 {
     const KhdaysG3dPreVertex *source = vertices != NULL ? vertices : from->pre_verts;
     int32_t ds[2] = {0, 0};
-    Polygon *order = NULL;
-    int32_t order_capacity = 0;
+    /* the sort's room kept per thread (the game's thread and the picture's both finish lists), not
+     * allocated and freed on every call */
+    static THREAD_OWN Polygon *order;
+    static THREAD_OWN int32_t order_capacity;
     out->npolys = out->nverts = out->beyond_ds = 0;
     out->npre = out->npre_verts = 0;
     out->swap_params = from->swap_params;
@@ -1264,7 +1272,6 @@ int khdays_g3d_finish(const KhdaysG3dList *from, const KhdaysG3dPreVertex *verti
         }
     }
     into_drawing_order_with(out, &order, &order_capacity, 0);
-    free(order);
     return out->npolys == 0 || out->polys != NULL;
 }
 
@@ -1379,11 +1386,14 @@ static void swap_buffers(uint32_t params)
     l->widen = (float)g.widen / WIDEN_ONE;
     const int original_pre = l->npre, original_vertices = l->npre_verts;
     if (khdays_shadow_finish(l)) {
-        List rebuilt = {0};
+        /* rebuilt into a spare list whose buffers then trade places with the closing list's: kept from
+         * frame to frame, not allocated and freed each time */
+        static List rebuilt;
         if (l->npre <= INT32_MAX / 10 && khdays_g3d_list_reserve(&rebuilt, l->npre, l->npre * 10)) {
+            Polygon *polys = l->polys;
+            Vertex *verts = l->verts;
+            const int32_t poly_capacity = l->poly_capacity, vert_capacity = l->vert_capacity;
             khdays_g3d_finish(l, NULL, &rebuilt);
-            free(l->polys);
-            free(l->verts);
             l->polys = rebuilt.polys;
             l->verts = rebuilt.verts;
             l->npolys = rebuilt.npolys;
@@ -1391,8 +1401,11 @@ static void swap_buffers(uint32_t params)
             l->poly_capacity = rebuilt.poly_capacity;
             l->vert_capacity = rebuilt.vert_capacity;
             l->beyond_ds = rebuilt.beyond_ds;
+            rebuilt.polys = polys;
+            rebuilt.verts = verts;
+            rebuilt.poly_capacity = poly_capacity;
+            rebuilt.vert_capacity = vert_capacity;
         } else {
-            khdays_g3d_list_free(&rebuilt);
             l->npre = original_pre;
             l->npre_verts = original_vertices;
             for (int i = 0; i < original_pre; ++i)
