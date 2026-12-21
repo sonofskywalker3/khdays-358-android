@@ -102,6 +102,8 @@ static const SDL_GPUTextureFormat clip_formats[CLIP_TARGETS] = {SDL_GPU_TEXTUREF
 static SDL_GPUDevice *device;
 static SDL_GPUShader *polygon_vs, *polygon_ps, *polygon_ps_z, *rear_vs, *rear_ps;
 static SDL_GPUShader *polygon_ps_plain, *polygon_ps_solid; /* NULL: not made, polygon_ps_z draws their polygons */
+/* their storage buffers: the pass's first four (polys, verts, vram, hd), of which they read `hd` only */
+#define PLAIN_BUFFERS 4
 static SDL_GPUSampler *nearest;         /* bound with the decoded textures, which are read with Load */
 static SDL_GPUShader *clip_vs, *clip_ps, *inside_ps;
 /* the clip volumes' pipelines: their nearest depth and their count (clip_pipeline), the coat's inside before the
@@ -711,13 +713,13 @@ static void make_plain(void)
         polygon_ps_plain = make_shader_sampling(
             native3d_plain_ps_dxil, native3d_plain_ps_dxil_size, native3d_plain_ps_spirv, native3d_plain_ps_spirv_size,
             native3d_plain_ps_msl, native3d_plain_ps_msl_size, NATIVE3D_PLAIN_PS_ENTRY, SDL_GPU_SHADERSTAGE_FRAGMENT, 1,
-            0, 0, 1);
+            0, PLAIN_BUFFERS, 1);
     }
     if (polygon_ps_plain != NULL) {
         polygon_ps_solid = make_shader_sampling(
             native3d_solid_ps_dxil, native3d_solid_ps_dxil_size, native3d_solid_ps_spirv, native3d_solid_ps_spirv_size,
             native3d_solid_ps_msl, native3d_solid_ps_msl_size, NATIVE3D_SOLID_PS_ENTRY, SDL_GPU_SHADERSTAGE_FRAGMENT, 1,
-            0, 0, 1);
+            0, PLAIN_BUFFERS, 1);
     }
     if (polygon_ps_solid == NULL) {
         fprintf(stderr, "host: the plain polygons' shaders cannot be made (%s): drawn as the others\n", SDL_GetError());
@@ -934,11 +936,10 @@ static int add_to_run(const KhdaysG3dList *list, int index, int plain, int whole
 }
 
 /* Whether native3d_plain.hlsl gives polygon `p` the pixels native3d_z.hlsl does (`list_plain`: nothing of the
- * whole list's needs the other, build). */
+ * whole list's needs the other, build; so no smoothing: a replacement texture is read nearest there too). */
 static int plain_polygon(const KhdaysG3dPolygon *p, int list_plain, int z)
 {
-    return list_plain && z && p->replacement < 0 && ((p->attr >> 16) & 31u) != 0u &&
-           !(p->flags & KHDAYS_G3D_SHADOW_RECEIVER);
+    return list_plain && z && ((p->attr >> 16) & 31u) != 0u && !(p->flags & KHDAYS_G3D_SHADOW_RECEIVER);
 }
 
 /* Whether a plain polygon makes nothing but opaque pixels (`alpha`: what its texture lets through, KHDAYS_ATLAS_*;
@@ -1031,7 +1032,11 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, const Khd
             ++lines;
             continue;
         }
-        if (plain && textured) {
+        if (plain && p->replacement >= 0) {
+            /* its texels are the replacement's, read from the replacements' buffer: none placed, and what they
+             * let through not known here (taken as blended: its runs split as the other shader's) */
+            alpha_kind = KHDAYS_ATLAS_BLENDED;
+        } else if (plain && textured) {
             places[i] = khdays_atlas_place(p->tex, p->pltt, &alpha_kind);
             plain = places[i] != 0u;
         }

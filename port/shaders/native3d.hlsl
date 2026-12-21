@@ -24,8 +24,10 @@ ByteAddressBuffer hd : register(t3, space0);
 // (the decoded textures, gpu/texture_atlas.h, read with Load: the sampler is what Vulkan's and SDL's binding carries)
 [[vk::combinedImageSampler]] [[vk::binding(0, 2)]] Texture2D<float4> atlas : register(t0, space2);
 [[vk::combinedImageSampler]] [[vk::binding(0, 2)]] SamplerState unused : register(s0, space2);
-ByteAddressBuffer polys : register(t1, space2); // (named by g3d_list.hlsli's functions: neither is read or bound)
+ByteAddressBuffer polys : register(t1, space2); // (named by g3d_list.hlsli's functions; kept in place, ps_main)
 ByteAddressBuffer verts : register(t2, space2);
+ByteAddressBuffer vram : register(t3, space2); // (not read: the slot before `hd`, as the pass binds them)
+ByteAddressBuffer hd : register(t4, space2);   // the replacements (host/render/gpu_hd.h), read without smoothing
 #define G3D_PLAIN
 #else
 // (after native3d_clip_at.hlsli's two textures: SDL's order, the textures then the buffers)
@@ -54,6 +56,7 @@ struct Corner {
     nointerpolation int4 texels : TEXCOORD5;   // polygon_texels(p)
     nointerpolation uint4 own : TEXCOORD6;     // the polygon's attr, tex, flags and its texture's place in the
                                                // decoded ones (gpu_native3d.c), for native3d_plain.hlsl
+    nointerpolation int hd : TEXCOORD7;        // its replacement texture (-1: none), for native3d_plain.hlsl
 };
 
 #if defined(STAGE_VS)
@@ -78,6 +81,7 @@ Corner vs_main(uint2 c : TEXCOORD0)
     o.art = smoothing && p.replacement < 0 && pixel_art(p) ? 1u : 0u;
     o.texels = smoothing ? polygon_texels(p) : int4(0, 0, 0, 0);
     o.own = uint4(p.attr, p.tex, (uint)p.flags, p.shadow);
+    o.hd = p.replacement;
     return o;
 }
 #endif
@@ -144,13 +148,19 @@ Targets ps_main(Corner i)
     const float2 st = i.st / 16.0f;
 #if defined(NATIVE3D_PLAIN)
     // the polygon's words from its corners, and only what such a polygon needs (native3d_plain.hlsl)
-    const float footprint = 0.0f;
+    const float footprint = max(length(ddx(st)), length(ddy(st))); // texels a pixel spans (a replacement's level)
     Polygon p = (Polygon)0;
     p.attr = i.own.x;
     p.tex = i.own.y;
     p.flags = (int)i.own.z;
     p.shadow = i.own.w;
-    p.replacement = -1;
+    p.replacement = i.hd;
+    if (i.hd < -1) {
+        // never: keeps the three buffers before `hd` in the shader, so that every backend's compiler gives `hd`
+        // the fourth storage buffer's slot as the pass binds it (SPIRV-Cross numbers Metal's buffers from those
+        // left, and would move it)
+        p.attr ^= polys.Load(0u) ^ verts.Load(0u) ^ vram.Load(0u);
+    }
 #else
     const float footprint = max(length(ddx(st)), length(ddy(st))); // texels a pixel spans
     const Polygon p = polygon_at(i.polygon & 0x3fffffffu);

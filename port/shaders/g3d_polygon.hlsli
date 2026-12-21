@@ -3,8 +3,7 @@
 // g3d_vram.hlsli; the includer declares `polys`, `verts` (read by their bytes), `hd` (the replacements,
 // host/render/gpu_hd.h: 4 words each, then their texels, RGBA8, red low) and, in its constant buffer,
 // smooth, width and scale besides g3d_vram.hlsli's. With G3D_PLAIN defined, the colour of a polygon without
-// a replacement texture and without smoothing (native3d_plain.hlsl), its texture decoded at p.shadow: `hd` is
-// not needed.
+// smoothing (native3d_plain.hlsl): its texture decoded at p.shadow, or its replacement read nearest from `hd`.
 
 #include "g3d_list.hlsli"
 
@@ -50,7 +49,6 @@ bool pixel_art(Polygon p)
     }
 }
 
-#if !defined(G3D_PLAIN)
 // ---- Replacement textures (runtime/mods/textures.h): HD from mods ----
 
 // A coordinate wrapped as `wrap` wraps a texel's, kept fractional: in [0, size).
@@ -100,6 +98,7 @@ int hd_levels(uint4 e)
     return (int)firstbithigh(max(e.y, e.z));
 }
 
+#if !defined(G3D_PLAIN)
 // Level `l` (an entry from hd_level) of polygon `p`'s replacement at (u, v),
 // its own texels: the four around it, alpha-weighted (as smoothed_texel), only
 // the polygon's own texels (`b`: polygon_texels) when they lie within one period of
@@ -127,6 +126,7 @@ float4 hd_blend(Polygon p, uint4 l, float u, float v, float ss, float ts, int4 b
     }
     return float4(alpha > 0.0f ? color / alpha : float3(0.0f, 0.0f, 0.0f), alpha);
 }
+#endif
 
 // Polygon `p`'s replacement at (s, t), the original's texels: the same place of the original's
 // mapping at the replacement's resolution, nearest or smoothed; a smaller copy where a pixel spans more
@@ -142,11 +142,15 @@ int4 hd_texel(Polygon p, float s, float t, float footprint, int4 bounds)
     const int last = hd_levels(e);
     const float texels = footprint * max((float)e.y / ss, (float)e.z / ts);
     const float lod = last > 0 && texels > 1.0f ? min(log2(texels), (float)last) : 0.0f;
-    if ((smooth & 1u) == 0u) {
+#if !defined(G3D_PLAIN)
+    if ((smooth & 1u) == 0u)
+#endif
+    {
         const uint4 l = hd_level(e, (int)round(lod));
         const float u = ws * (float)l.y / ss, v = wt * (float)l.z / ts;
         return hd_at(l, clamp((int)floor(u), 0, (int)l.y - 1), clamp((int)floor(v), 0, (int)l.z - 1));
     }
+#if !defined(G3D_PLAIN)
     {
         const int l0 = (int)floor(lod);
         const float f = lod - (float)l0;
@@ -163,8 +167,8 @@ int4 hd_texel(Polygon p, float s, float t, float footprint, int4 bounds)
         }
         return int4((int3)min(round(c.xyz), fine != 0u ? 255.0f : 63.0f), (int)min(round(c.w), 31.0f));
     }
-}
 #endif
+}
 
 // The polygon's alpha at a pixel (gpu3d.c plot): wire-frame polygons (alpha 0) solid on their edges only,
 // a mod's model's vertex alpha (`vertex_alpha`, the vertices' there) blended across the polygon. 0: the
@@ -203,16 +207,13 @@ int4 polygon_color(Polygon p, int alpha, float3 shade, float s, float t, float f
         const int av6 = expand_alpha(alpha);
         const bool textured = format != 0u && (disp3dcnt & 1u) != 0u;
         if (textured) {
-#if !defined(G3D_PLAIN)
             if (p.replacement >= 0) {
                 const int4 c = hd_texel(p, s, t, footprint, texels);
                 rt = c.x;
                 gt = c.y;
                 bt = c.z;
                 at5 = c.w;
-            } else
-#endif
-            {
+            } else {
 #if defined(G3D_PLAIN)
                 const uint4 tx = atlas_texel(p.tex, p.shadow, (int)floor(s), (int)floor(t));
                 at5 = (int)(tx.w >> 3);
