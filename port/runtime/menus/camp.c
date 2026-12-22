@@ -1468,6 +1468,16 @@ void khdays_camp_lists_free(KhdaysCampLists *lists)
     memset(lists, 0, sizeof(*lists));
 }
 
+int khdays_camp_page(void)
+{
+    for (int i = 0; i < CAMPS; ++i) {
+        if (khdays_overlay_loaded(camps[i].overlay)) {
+            return (int)rd32(camps[i].screen_index + 4u);
+        }
+    }
+    return -1;
+}
+
 int khdays_camp_screen(int *story)
 {
     for (int i = 0; i < CAMPS; ++i) {

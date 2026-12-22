@@ -344,6 +344,14 @@ stop
 # shop's (the moogle and the money, the menu) and a mission's results (the
 # points, the rewards): the two screens side by side, each with its
 # brightness (the maintainer's choice from the pictures, 2026-10-14).
+#
+# The Panels screen's tutorial (its pages on the upper screen) covers the
+# grid until it is dismissed: the upper screen alone (Jeff, 2026-12-22).
+[camp-menu if camp-tutorial]
+screens upper
+brightness upper
+shape upper at centre scale fixed(1)
+stop
 [camp-menu]
 screens side-by-side
 brightness halves

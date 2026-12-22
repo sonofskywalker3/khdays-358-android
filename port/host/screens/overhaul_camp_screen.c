@@ -245,6 +245,16 @@ static const Zoom ZOOM_LOAD_LIST = {1.3f, 15.0f, 110.0f, 225.0f, 210.0f}; /* the
 /* the load list's question and its answers: the description's, a little higher (the answers inside the window) */
 static const Zoom ZOOM_LOAD_WORDS = {1.3f, 520.0f, 890.0f + SMALL_BAND_MOVE - 40.0f, 520.0f, 890.0f};
 static const Zoom ZOOM_DESCRIPTION = {1.3f, 520.0f, 890.0f + SMALL_BAND_MOVE, 520.0f, 890.0f};
+/* the Preferences page: its panel (camp.txt's page_tabs/page_rows, the backdrop's 660..1880 x 190..840) across the
+ * window, the story's dimmed options left out */
+#define SMALL_PAGE_X 660.0f
+#define SMALL_PAGE_Y 190.0f
+#define SMALL_PAGE_W 1220.0f
+#define SMALL_PAGE_H 650.0f
+#define SMALL_PAGE_DARK_X 100.0f /* a column of the backdrop's dark room left of the panel */
+#define SMALL_BAND_TOP_H 192.0f
+#define SMALL_BAND_BOTTOM_Y 856.0f
+static const Zoom ZOOM_PAGE = {1.5f, 50.0f, 35.0f, SMALL_PAGE_X, SMALL_PAGE_Y};
 static SDL_AtomicInt small_menu; /* the window's thread decides it; the one-screen picture's reads it */
 
 static void zoom_rect(const Zoom *z, const float in[4], float out[4])
@@ -2056,10 +2066,16 @@ static void switch_off(void)
 /* Starts, moves on or ends the switch for this picture. */
 static int panels_ready(const KhdaysCampView *v);
 
+static int switch_small; /* the story's menu on a small screen: its pages come and go through the game's black (their
+                          * slides drawn from the large layout would jump) */
+
 static void switch_step(const KhdaysCampView *v, int got, double now)
 {
     const int wanted = switch_wanted(v, got == 2);
     if (sw.phase == SW_NONE) {
+        if (switch_small) {
+            return;
+        }
         if ((wanted == 1 || wanted == 2)   ? page_ready()
             : (wanted == 5 || wanted == 6) ? save_ready()
             : (wanted == 7 || wanted == 8) ? fl.ok && panels_ready(v)
@@ -3235,12 +3251,13 @@ static void option_button(const KhdaysLayoutFrame *fr, const KhdaysCampView *v, 
 /* The page's own pieces: the option beside the pill, the frame, the rows, the scroll bar, the glove and
  * the firefly. */
 static void save_group(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, const KhdaysCampView *v,
-                       const KhdaysSaveView *sl, double now, const KhdaysLayoutFrame *band)
+                       const KhdaysSaveView *sl, double now, const KhdaysLayoutFrame *band,
+                       const KhdaysLayoutFrame *top)
 {
     const float *rows = sp.rows, *frame = save_place("frame"), *scroll = save_place("scroll");
     const int shown = (int)rows[5], count = KHDAYS_SLOT_COUNT + (sl->guest != 0);
     save_motion(sl, now);
-    option_button(fr, v, "button", v->selected, 1.0f);
+    option_button(top, v, "button", v->selected, 1.0f);
     khdays_layout_draw_piece(&sp.layout, fr, "frame", frame[0], frame[1], frame[2], frame[3], 1.0f);
     {
         /* the rows, cut at the list's room while they scroll */
@@ -3365,23 +3382,42 @@ static void save_band(const KhdaysLayoutFrame *fr, float page, const char *name,
     }
 }
 
+static KhdaysLayoutFrame zoomed(const KhdaysLayoutFrame *fr, const Zoom *z);
+static int small_screen(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr);
+static void small_bands(SDL_Renderer *renderer, const KhdaysLayoutFrame *top, const KhdaysLayoutFrame *bottom);
+
+/* The save page (`band` its pill: the save's or the title's load list's) on a small screen (see the story's menu's
+ * plan): the list larger, the bands out in the black, the words larger in the bottom band. */
+static void save_small(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, const KhdaysCampView *v,
+                       const KhdaysSaveView *sl, double now, const char *band, int language)
+{
+    const KhdaysLayoutFrame list = zoomed(fr, &ZOOM_LOAD_LIST), top = zoomed(fr, &ZOOM_TOP),
+                            bottom = zoomed(fr, &ZOOM_BOTTOM), words = zoomed(fr, &ZOOM_LOAD_WORDS);
+    const float above = fr->oy / fr->scale;
+    files_pattern_part(renderer, fr, now, 0, -above, KHDAYS_LAYOUT_W, KHDAYS_LAYOUT_H + 2 * above, 1.0f);
+    small_bands(renderer, &top, &bottom);
+    save_band(&top, 1.0f, band, language);
+    save_group(renderer, &list, v, sl, now, &bottom, &top);
+    save_common(&bottom, v, sl, &top, &words);
+}
+
 static void save_draw(SDL_Renderer *renderer, KhdaysLayoutFrame *fr, const KhdaysCampView *v, const KhdaysSaveView *sl,
                       double now)
 {
     khdays_layout_begin_over(renderer, fr);
+    if (story_on(v) && small_screen(renderer, fr)) {
+        save_small(renderer, fr, v, sl, now, "band", v->language);
+        return;
+    }
     files_pattern(renderer, fr, now);
     files_bands(renderer, fr);
     save_band(fr, 1.0f, "band", v->language);
-    save_group(renderer, fr, v, sl, now, fr);
+    save_group(renderer, fr, v, sl, now, fr, fr);
     save_common(fr, v, sl, fr, fr);
 }
 
 /* The title's load list (the story's and Mission Mode's) in the save page's look, the LOAD pill in its
  * band: no camp under it, the camp's pieces read for the list's language. 1 drawn. */
-static KhdaysLayoutFrame zoomed(const KhdaysLayoutFrame *fr, const Zoom *z);
-static int small_screen(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr);
-static void small_bands(SDL_Renderer *renderer, const KhdaysLayoutFrame *top, const KhdaysLayoutFrame *bottom);
-
 static int load_page_draw(SDL_Renderer *renderer, const KhdaysSaveView *sl, double now)
 {
     KhdaysCampView v;
@@ -3400,20 +3436,12 @@ static int load_page_draw(SDL_Renderer *renderer, const KhdaysSaveView *sl, doub
     v.save = 1;
     khdays_layout_begin_over(renderer, &fr);
     if (small_screen(renderer, &fr)) {
-        /* a small screen (see the story's menu's plan): the list larger, the bands out in the black */
-        const KhdaysLayoutFrame list = zoomed(&fr, &ZOOM_LOAD_LIST), top = zoomed(&fr, &ZOOM_TOP),
-                                bottom = zoomed(&fr, &ZOOM_BOTTOM), words = zoomed(&fr, &ZOOM_LOAD_WORDS);
-        const float above = fr.oy / fr.scale;
-        files_pattern_part(renderer, &fr, now, 0, -above, KHDAYS_LAYOUT_W, KHDAYS_LAYOUT_H + 2 * above, 1.0f);
-        small_bands(renderer, &top, &bottom);
-        save_band(&top, 1.0f, "band_load", sl->language);
-        save_group(renderer, &list, &v, sl, now, &bottom);
-        save_common(&bottom, &v, sl, &top, &words);
+        save_small(renderer, &fr, &v, sl, now, "band_load", sl->language);
     } else {
         files_pattern(renderer, &fr, now);
         files_bands(renderer, &fr);
         save_band(&fr, 1.0f, "band_load", sl->language);
-        save_group(renderer, &fr, &v, sl, now, &fr);
+        save_group(renderer, &fr, &v, sl, now, &fr, &fr);
         save_common(&fr, &v, sl, &fr, &fr);
     }
     khdays_layout_shade(renderer, sl->master); /* the title's fades */
@@ -5225,7 +5253,7 @@ static void draw_save_switch(SDL_Renderer *renderer, KhdaysLayoutFrame *fr, cons
         if (sw.to_page) {
             draw_menu_own(fr, &sw.from);
         } else {
-            save_group(renderer, fr, &sw.from, &save_from, now, fr);
+            save_group(renderer, fr, &sw.from, &save_from, now, fr, fr);
         }
         if (grouped) {
             group_end(renderer, fr, 1.0f - out, dir * SW_SLIDE * out);
@@ -5234,7 +5262,7 @@ static void draw_save_switch(SDL_Renderer *renderer, KhdaysLayoutFrame *fr, cons
     if (sw.phase == SW_IN && there) {
         const int grouped = group_begin(renderer);
         if (sw.to_page) {
-            save_group(renderer, fr, v, &save_list, now, fr);
+            save_group(renderer, fr, v, &save_list, now, fr, fr);
         } else {
             draw_menu_own(fr, v);
         }
@@ -5370,6 +5398,50 @@ static void story_menu_small(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr
     }
 }
 
+/* A part of the Preferences page's backdrop (x, y, w, h in the layout's units) drawn at (dx, dy, dw, dh) in `fr`. */
+static void page_backdrop_part(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, float x, float y, float w, float h,
+                               float dx, float dy, float dw, float dh)
+{
+    float tw = 0, th = 0;
+    if (s.page_backdrop == NULL || !SDL_GetTextureSize(s.page_backdrop, &tw, &th)) {
+        return;
+    }
+    {
+        const SDL_FRect src = {x * tw / KHDAYS_LAYOUT_W, y * th / KHDAYS_LAYOUT_H, w * tw / KHDAYS_LAYOUT_W,
+                               h * th / KHDAYS_LAYOUT_H};
+        const SDL_FRect dst = khdays_layout_to_window(fr, dx, dy, dw, dh);
+        SDL_SetTextureAlphaModFloat(s.page_backdrop, 1.0f);
+        SDL_RenderTexture(renderer, s.page_backdrop, &src, &dst);
+    }
+}
+
+/* The story's Preferences page on a small screen (see the story's menu's plan): the backdrop's dark room over the
+ * whole window, its panel and the settings on it 1.5x across it, the bands moved out into the black, the setting's
+ * help larger in the bottom band. */
+static void config_small(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, const KhdaysCampView *v, double now)
+{
+    const KhdaysLayoutFrame page = zoomed(fr, &ZOOM_PAGE), top = zoomed(fr, &ZOOM_TOP),
+                            bottom = zoomed(fr, &ZOOM_BOTTOM), description = zoomed(fr, &ZOOM_DESCRIPTION);
+    const float above = fr->oy / fr->scale;
+    story_drawn(now); /* (the story's options, unseen here, not opened again on the way back) */
+    page_backdrop_part(renderer, fr, SMALL_PAGE_DARK_X, SMALL_PAGE_Y, 1.0f, SMALL_PAGE_H, 0, -above, KHDAYS_LAYOUT_W,
+                       KHDAYS_LAYOUT_H + 2 * above);
+    page_backdrop_part(renderer, &page, SMALL_PAGE_X, SMALL_PAGE_Y, SMALL_PAGE_W, SMALL_PAGE_H, SMALL_PAGE_X,
+                       SMALL_PAGE_Y, SMALL_PAGE_W, SMALL_PAGE_H);
+    page_backdrop_part(renderer, &top, 0, 0, KHDAYS_LAYOUT_W, SMALL_BAND_TOP_H, 0, 0, KHDAYS_LAYOUT_W,
+                       SMALL_BAND_TOP_H);
+    page_backdrop_part(renderer, &bottom, 0, SMALL_BAND_BOTTOM_Y, KHDAYS_LAYOUT_W, KHDAYS_LAYOUT_H - SMALL_BAND_BOTTOM_Y,
+                       0, SMALL_BAND_BOTTOM_Y, KHDAYS_LAYOUT_W, KHDAYS_LAYOUT_H - SMALL_BAND_BOTTOM_Y);
+    big_digits(&bottom, v->munny, place("munny"), s.munny_colour);
+    hearts_word(&bottom);
+    big_digits(&bottom, v->hearts, place("hearts"), s.hearts_colour);
+    draw_settings_key(&top);
+    option_button(&top, v, "menu_button", v->selected, 1.0f);
+    draw_page(&page, v, 1);
+    draw_setting_help(&description, v);
+    draw_prompt(&bottom, v);
+}
+
 static int to_shop;         /* 1 the menu hands the window over this picture, 2 handed over */
 static int16_t shop_master; /* the game's fade at the last picture of the menu */
 
@@ -5448,6 +5520,16 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
         switch_off();
         return 0;
     }
+    {
+        /* (the frame as khdays_layout_begin_over will make it) */
+        KhdaysLayoutFrame at;
+        int w = 0, h = 0;
+        SDL_zero(at);
+        SDL_GetCurrentRenderOutputSize(renderer, &w, &h);
+        at.scale = fminf((float)w / KHDAYS_LAYOUT_W, (float)h / KHDAYS_LAYOUT_H);
+        at.oy = ((float)h - KHDAYS_LAYOUT_H * at.scale) / 2;
+        switch_small = story_on(&v) && small_screen(renderer, &at);
+    }
     switch_step(&v, got, now);
     if (sw.phase != SW_NONE) {
         if (!v.config) {
@@ -5520,7 +5602,9 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
     /* once a frame (the game's thread reads it at its pad's sample) */
     khdays_camp_set_page_drawn(v.config);
     khdays_layout_begin_over(renderer, &fr);
-    if (v.config) {
+    if (v.config && story_on(&v) && small_screen(renderer, &fr)) {
+        config_small(renderer, &fr, &v, now);
+    } else if (v.config) {
         /* the Preferences page: its own backdrop drawn again whole, as the menu's is around the model's
          * window. The one-screen picture under it is made at the DS's scale (192 dots high, the 3D's) and
          * stretched to the window: the backdrop alone there came out softer than the menu's, whose

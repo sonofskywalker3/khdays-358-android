@@ -23,7 +23,15 @@ enum {
  * -1 for a frame between two (play walk f2475-2879, f3741 on); Mission Mode's 1 Holo-Missions (play
  * walk f2881-3739), 2 Panels (camp_panels script f3099-5297, the menu's layout), 5 Preferences
  * (camp_cfg script from f3501); the story's 4 Save (save walk f3431-5267). */
-enum { CAMP_MENU = 0, CAMP_HOLO_MISSIONS = 1, CAMP_STORY_SAVE = 4, CAMP_PREFERENCES = 5, CAMP_BETWEEN = -1 };
+enum {
+    CAMP_MENU = 0,
+    CAMP_HOLO_MISSIONS = 1,
+    CAMP_PANELS = 2,
+    CAMP_STORY_SAVE = 4,
+    CAMP_PREFERENCES = 5,
+    CAMP_BETWEEN = -1
+};
+#define CAMP_PANELS_TUTORIAL 4 /* the Panels screen's page while its tutorial shows (ov025 screen 2, page 4) */
 
 static int previous = KHDAYS_SIT_UNKNOWN;
 static int pause_over_both; /* the pause up was opened over the 3D on both screens */
@@ -240,6 +248,10 @@ static uint32_t states_of(const KhdaysSituationInputs *in, int scene)
      * scene is there (mission walk f5029-5529) */
     if (scene == KHDAYS_SIT_PAUSE && (in->event_status >= 0 || pause_over_both)) {
         s |= ST(EVENT);
+    }
+    if (scene == KHDAYS_SIT_CAMP_MENU && in->camp_story && in->camp_screen == CAMP_PANELS &&
+        in->camp_page == CAMP_PANELS_TUTORIAL) {
+        s |= ST(CAMP_TUTORIAL);
     }
 #undef ST
     return s;

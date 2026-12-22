@@ -196,6 +196,9 @@ int khdays_camp_game_brightness(void);
  * camp; KHDAYS_CAMP_NONE with no camp loaded. */
 #define KHDAYS_CAMP_NONE (-2)
 int khdays_camp_screen(int *story);
+/* The loaded camp's screen's page (its +4: 0 the screen itself, else one of its own pages over it, as the
+ * Panels screen's tutorial, page 4), -1 no camp. */
+int khdays_camp_page(void);
 /* HD routing for the camp's four handles and the shops' three, never a shared NFTR file. */
 void khdays_camp_font_scope(uint32_t font, char *scope, int size);
 /* The window's thread: whether the port drew the Preferences page this frame (host/screens/camp_screen.c):

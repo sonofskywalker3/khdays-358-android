@@ -53,6 +53,8 @@ enum {
     KHDAYS_ST_INFORMATION_MOD, /* a sequence replaces the native information crops */
     KHDAYS_ST_SCENE,           /* an event's scene runs (Ov023_SceneRun, not closing), its text showing or not: the
                                 * player has no control of Roxas; a mission's information at its start leaves it */
+    KHDAYS_ST_CAMP_TUTORIAL,   /* the story's camp's Panels screen shows its tutorial (its page 4, on the upper
+                                * screen) over the grid until it is dismissed */
     KHDAYS_STATES
 };
 
@@ -105,6 +107,7 @@ typedef struct KhdaysSituationInputs {
     int8_t
         camp_screen; /* the loaded camp's screen (runtime/menus/camp.h khdays_camp_screen), KHDAYS_CAMP_NONE (-2) none */
     uint8_t camp_story; /* 1: the story's camp (ov025), 0 Mission Mode's (ov008) */
+    int8_t camp_page;   /* its screen's page (khdays_camp_page), -1 none */
     uint32_t tutorial;  /* data_ov002_0207f9fc, ov002 loaded: a tutorial's page (Ov002_OpenTutorialPage sets it,
                                * Ov002_TeardownBriefing clears it) */
     /* the title's menu (ov000 loaded, scene 1): its scene object's context (the object's +0x20,

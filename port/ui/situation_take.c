@@ -259,6 +259,7 @@ void khdays_situation_take(KhdaysSituationInputs *in, uint32_t frame)
         int story = 0;
         in->camp_screen = (int8_t)khdays_camp_screen(&story);
         in->camp_story = (uint8_t)story;
+        in->camp_page = (int8_t)khdays_camp_page();
     }
     if (tracing < 0) {
         tracing = getenv("KHDAYS_TRACE_SITUATION") != NULL;
