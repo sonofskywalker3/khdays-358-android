@@ -389,6 +389,9 @@ static int find_pad(SDL_JoystickID id)
     return -1;
 }
 
+/* The gamepad used since the keyboard or the mouse last were (khdays_devices_pad_in_use). */
+static int pad_in_use;
+
 static void gamepad_added(SDL_JoystickID id)
 {
     SDL_Gamepad *gamepad;
@@ -406,6 +409,11 @@ static void gamepad_added(SDL_JoystickID id)
     if (active < 0 && pad_count >= own_pad()) {
         active = pad_count; /* the first one connected plays (for player N's copy, the Nth) */
         clear_pad_state();
+#if defined(__ANDROID__)
+        /* a handheld's own controls (or a pad connected to a phone) are what it is played with until the screen is
+         * touched: no touch screen's gear before a button is pressed */
+        pad_in_use = 1;
+#endif
     }
     ++pad_count;
     fprintf(stderr, "host: gamepad connected: %s%s%s\n", SDL_GetGamepadName(gamepad),
@@ -468,8 +476,6 @@ static void joystick_added(SDL_JoystickID id)
     notice(text);
 }
 
-/* The gamepad used since the keyboard or the mouse last were (khdays_devices_pad_in_use). */
-static int pad_in_use;
 
 int khdays_devices_pad_in_use(void)
 {
