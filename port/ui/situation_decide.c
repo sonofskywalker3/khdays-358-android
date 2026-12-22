@@ -29,6 +29,7 @@ enum {
     CAMP_PANELS = 2,
     CAMP_STORY_SAVE = 4,
     CAMP_PREFERENCES = 5,
+    CAMP_TUTORIALS = 6, /* the story's (ov025 screen 6) */
     CAMP_BETWEEN = -1
 };
 #define CAMP_PANELS_TUTORIAL 4 /* the Panels screen's page while its tutorial shows (ov025 screen 2, page 4) */
@@ -252,6 +253,9 @@ static uint32_t states_of(const KhdaysSituationInputs *in, int scene)
     if (scene == KHDAYS_SIT_CAMP_MENU && in->camp_story && in->camp_screen == CAMP_PANELS &&
         in->camp_page == CAMP_PANELS_TUTORIAL) {
         s |= ST(CAMP_TUTORIAL);
+    }
+    if (scene == KHDAYS_SIT_CAMP_MENU && in->camp_story && in->camp_screen == CAMP_TUTORIALS) {
+        s |= ST(CAMP_TUTORIALS);
     }
 #undef ST
     return s;

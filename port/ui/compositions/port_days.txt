@@ -352,6 +352,15 @@ screens upper
 brightness upper
 shape upper at centre scale fixed(1)
 stop
+#
+# The Tutorials screen on a small screen: the tutorial chosen (the upper
+# screen) over the whole picture, the list unseen (Jeff, 2026-12-22: the
+# two side by side too small; the D-pad still moves through it).
+[camp-menu if camp-tutorials small]
+screens upper
+brightness upper
+shape upper at centre scale fixed(1)
+stop
 [camp-menu]
 screens side-by-side
 brightness halves

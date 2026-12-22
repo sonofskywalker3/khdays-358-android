@@ -55,6 +55,8 @@ enum {
                                 * player has no control of Roxas; a mission's information at its start leaves it */
     KHDAYS_ST_CAMP_TUTORIAL,   /* the story's camp's Panels screen shows its tutorial (its page 4, on the upper
                                 * screen) over the grid until it is dismissed */
+    KHDAYS_ST_CAMP_TUTORIALS,  /* the story's camp's Tutorials screen: the tutorial chosen on the upper screen, the
+                                * list on the lower */
     KHDAYS_STATES
 };
 
