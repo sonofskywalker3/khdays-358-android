@@ -255,6 +255,11 @@ static const Zoom ZOOM_DESCRIPTION = {1.3f, 520.0f, 890.0f + SMALL_BAND_MOVE, 52
 #define SMALL_BAND_TOP_H 192.0f
 #define SMALL_BAND_BOTTOM_Y 856.0f
 static const Zoom ZOOM_PAGE = {1.5f, 50.0f, 35.0f, SMALL_PAGE_X, SMALL_PAGE_Y};
+/* the Panels page (Jeff, 2026-12-22): the DS's lower screen's card (panels.txt panels_page_lower 1032 275 768 480)
+ * 2x in the middle, the status card left out, X's list card over the grid's middle */
+static const Zoom ZOOM_PANELS_GRID = {2.0f, 192.0f, 44.0f, 1032.0f, 275.0f};
+static const Zoom ZOOM_PANELS_LIST = {1.5f, 960.0f, 524.0f, 592.0f, 515.0f};
+#define PANELS_SMALL_HIDDEN 0.002f /* the list card's way out: below this it is gone */
 static SDL_AtomicInt small_menu; /* the window's thread decides it; the one-screen picture's reads it */
 
 static void zoom_rect(const Zoom *z, const float in[4], float out[4])
@@ -767,7 +772,7 @@ static int files_unavailable(void);
 static int save_ready(void);
 static int viewer_model(KhdaysCampModel *out);
 static void panels_lower_now(double now, float out[4], float *dx, float *alpha);
-static void panels_lower_made(const float card[4], float dx, float alpha);
+static void panels_lower_made(const float card[4], float dx, float alpha, float zoom);
 static void panels_visit(double now);
 
 int khdays_overhaul_camp_model(KhdaysCampModel *out)
@@ -815,7 +820,12 @@ int khdays_overhaul_camp_model(KhdaysCampModel *out)
             float dx;
             out->cards = 1;
             panels_lower_now(now, out->lower_card, &dx, &out->lower_alpha);
-            panels_lower_made(out->lower_card, dx, out->lower_alpha);
+            if (small) {
+                float zoomed_card[4];
+                zoom_rect(&ZOOM_PANELS_GRID, out->lower_card, zoomed_card);
+                memcpy(out->lower_card, zoomed_card, sizeof(zoomed_card));
+            }
+            panels_lower_made(out->lower_card, dx, out->lower_alpha, small ? ZOOM_PANELS_GRID.scale : 1.0f);
             out->lower_card[0] += dx;
             out->lower_src[0] = out->lower_src[1] = 0.0f;
             out->lower_src[2] = 256.0f;
@@ -4426,7 +4436,7 @@ static void story_status(const KhdaysLayoutFrame *fr, const KhdaysCampView *v)
             camp_text(fr, wide, at[2], at[3], at[4] * STORY_VALUE_SIZE, stp.stat_colour[r], 1);
         }
     }
-    if (SDL_GetAtomicInt(&small_menu)) {
+    if (switch_small) {
         story_tokens(fr, v);
         return; /* (small: the panels' plate left out) */
     }
@@ -4533,6 +4543,7 @@ static struct {
      * slide, its opacity */
     SDL_SpinLock card_lock;
     float card[4], card_dx, card_alpha;
+    float card_zoom; /* the card's zoom in the picture (a small screen's ZOOM_PANELS_GRID scale, else 1) */
     int card_set;
 } pn = {.view = -1};
 
@@ -4652,11 +4663,12 @@ static void panels_lower_now(double now, float out[4], float *dx, float *alpha)
 
 /* The one-screen picture's thread: the lower card as the picture now made has it (the screen's frame and hole go
  * where it is in that picture). */
-static void panels_lower_made(const float card[4], float dx, float alpha)
+static void panels_lower_made(const float card[4], float dx, float alpha, float zoom)
 {
     SDL_LockSpinlock(&pn.card_lock);
     memcpy(pn.card, card, sizeof(pn.card));
     pn.card_dx = dx;
+    pn.card_zoom = zoom;
     pn.card_alpha = alpha;
     pn.card_set = 1;
     SDL_UnlockSpinlock(&pn.card_lock);
@@ -4714,9 +4726,16 @@ static void panels_lower_frame(SDL_Renderer *renderer, const KhdaysLayoutFrame *
         return;
     }
     {
+        /* the card's resting top and its float in the picture's coordinates (a small screen's zoomed) */
+        float zoom;
+        SDL_LockSpinlock(&pn.card_lock);
+        zoom = pn.card_zoom > 0.0f ? pn.card_zoom : 1.0f;
+        SDL_UnlockSpinlock(&pn.card_lock);
+        const float rest = zoom != 1.0f ? ZOOM_PANELS_GRID.at_y + zoom * (stp.lower[1] - ZOOM_PANELS_GRID.from_y)
+                                        : stp.lower[1];
         const float e = PANELS_EDGE, x = c[0] - e + (grouped ? 0.0f : dx), y = c[1] - e;
-        const float w = c[2] + 2 * e, h = c[3] + 2 * e, sy = stp.lower[1] - e;
-        const float rise = stp.lower[1] - c[1], most = stp.panels_float[0] > 0 ? stp.panels_float[0] : 1.0f;
+        const float w = c[2] + 2 * e, h = c[3] + 2 * e, sy = rest - e;
+        const float rise = rest - c[1], most = zoom * (stp.panels_float[0] > 0 ? stp.panels_float[0] : 1.0f);
         const SDL_FRect frame = khdays_layout_to_window(fr, x, y, w, h);
         const SDL_Rect clips[2] = {{(int)SDL_ceilf(frame.x + frame.w), 0, 1 << 14, 1 << 14},
                                    {0, (int)SDL_ceilf(frame.y + frame.h), (int)SDL_ceilf(frame.x + frame.w), 1 << 14}};
@@ -5018,13 +5037,25 @@ static void panels_cards(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, co
 
 /* START's submenu and B in the prompt's plate (the page's own help on the DS's upper screen shows only with
  * the list). */
-static void panels_prompt(const KhdaysLayoutFrame *fr, const KhdaysCampView *v)
+static void panels_prompt(const KhdaysLayoutFrame *fr, const KhdaysCampView *v, int with_x)
 {
     static const unsigned short start[3] = {0x3336u, 0x3351u, 0x3357u}; /* the game's START (layout_screen.c's) */
     const unsigned short *whole = khdays_layout_string(&s.mlt, PROMPT);
     const char *submenu = khdays_text_in(TXT_PANELS_SUBMENU, v->language);
     unsigned short line[128];
     int n = 0;
+    if (with_x) {
+        /* (a small screen's: no word under a left room) X and the list's name */
+        const unsigned short *abilities = khdays_layout_string(&s.status, 2);
+        line[n++] = VIEWER_GLYPH_X;
+        line[n++] = ' ';
+        for (int i = 0; abilities != NULL && abilities[i] != 0 && n < 60; ++i) {
+            line[n++] = abilities[i];
+        }
+        line[n++] = ' ';
+        line[n++] = ' ';
+        line[n++] = ' ';
+    }
     for (int i = 0; i < 3; ++i) {
         line[n++] = start[i];
     }
@@ -5055,12 +5086,58 @@ static void panels_group(SDL_Renderer *renderer, KhdaysLayoutFrame *fr, const Kh
     panels_cards(renderer, fr, v, now);
     static const uint16_t no_text[1] = {0};
     draw_text_lines(fr, v->panel_text != NULL ? v->panel_text : no_text, "description", s.description_pitch);
-    panels_prompt(fr, v);
+    panels_prompt(fr, v, 0);
+}
+
+/* The Panels page on a small screen (see the story's menu's plan; Jeff, 2026-12-22): the lower card 2x in the
+ * middle (the picture's, ZOOM_PANELS_GRID in the model), the pattern round it over the whole window, the bands
+ * out in the black, no status card; X brings the list's card over the grid's middle and takes it away. */
+static void panels_draw_small(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, const KhdaysCampView *v, double now)
+{
+    const KhdaysLayoutFrame top = zoomed(fr, &ZOOM_TOP), bottom = zoomed(fr, &ZOOM_BOTTOM),
+                            description = zoomed(fr, &ZOOM_DESCRIPTION), list = zoomed(fr, &ZOOM_PANELS_LIST);
+    const float above = fr->oy / fr->scale, all_h = KHDAYS_LAYOUT_H + 2 * above;
+    float c[4], dx, alpha, t;
+    static const uint16_t no_text[1] = {0};
+    if (!panels_lower_shown(c, &dx, &alpha)) {
+        files_pattern_part(renderer, fr, now, 0, -above, KHDAYS_LAYOUT_W, all_h, 1.0f);
+    } else {
+        const float x = c[0] + dx, y = c[1], w = c[2], h = c[3];
+        const float strips[4][4] = {{0, -above, KHDAYS_LAYOUT_W, y + above},
+                                    {0, y + h, KHDAYS_LAYOUT_W, KHDAYS_LAYOUT_H + above - y - h},
+                                    {0, y, x, h},
+                                    {x + w, y, KHDAYS_LAYOUT_W - x - w, h}};
+        for (int i = 0; i < 4; ++i) {
+            files_pattern_part(renderer, fr, now, strips[i][0], strips[i][1], strips[i][2], strips[i][3], 1.0f);
+        }
+        files_pattern_part(renderer, fr, now, x, y, w, h, 1.0f - alpha);
+    }
+    small_bands(renderer, &top, &bottom);
+    option_button(&top, v, "menu_button", v->story ? STORY_PANELS_OPTION : MISSION_PANELS_OPTION, 1.0f);
+    panels_lower_frame(renderer, fr, 0);
+    t = panels_swap(v, now);
+    if (t > PANELS_SMALL_HIDDEN) {
+        panels_list_card(renderer, &list, t, now);
+    }
+    if (pn.instant && (pn.shown || now - pn.opened_at > PANELS_FRESH)) {
+        pn.instant = 0;
+    }
+    draw_text_lines(&description, v->panel_text != NULL ? v->panel_text : no_text, "description",
+                    s.description_pitch);
+    panels_prompt(&bottom, v, 1);
+    big_digits(&bottom, v->munny, place("munny"), s.munny_colour);
+    hearts_word(&bottom);
+    big_digits(&bottom, v->hearts, place("hearts"), s.hearts_colour);
+    draw_settings_key(&top);
 }
 
 static void panels_draw(SDL_Renderer *renderer, KhdaysLayoutFrame *fr, const KhdaysCampView *v, double now)
 {
     khdays_layout_begin_over(renderer, fr);
+    if (switch_small) {
+        panels_draw_small(renderer, fr, v, now);
+        return;
+    }
     panels_backdrop(renderer, fr, now);
     panels_group(renderer, fr, v, now, 0);
     story_numbers(fr, v);
@@ -5442,10 +5519,35 @@ static void config_small(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, co
     draw_prompt(&bottom, v);
 }
 
+/* small_screen for the frame khdays_layout_begin_over will make (before it is made). */
+static int small_window(SDL_Renderer *renderer)
+{
+    KhdaysLayoutFrame at;
+    int w = 0, h = 0;
+    SDL_zero(at);
+    SDL_GetCurrentRenderOutputSize(renderer, &w, &h);
+    at.scale = fminf((float)w / KHDAYS_LAYOUT_W, (float)h / KHDAYS_LAYOUT_H);
+    at.oy = ((float)h - KHDAYS_LAYOUT_H * at.scale) / 2;
+    return small_screen(renderer, &at);
+}
+
 static int to_shop;         /* 1 the menu hands the window over this picture, 2 handed over */
 static int16_t shop_master; /* the game's fade at the last picture of the menu */
 
+static int camp_draw(SDL_Renderer *renderer, int *small);
+
+/* The camp's picture; small_menu published once, after it: 1 only when a small screen's story menu or Panels page
+ * was drawn (the one-screen picture's model zooms its pieces with them), so the model never sees a value the
+ * picture did not have. */
 int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
+{
+    int small = 0;
+    const int drawn = camp_draw(renderer, &small);
+    SDL_SetAtomicInt(&small_menu, drawn && small);
+    return drawn;
+}
+
+static int camp_draw(SDL_Renderer *renderer, int *small)
 {
     KhdaysCampView v;
     KhdaysLayoutFrame fr;
@@ -5453,8 +5555,6 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
     const int got = camp_view_now(&v, &drawn_lists);
     const int handing = khdays_shop_screen_handing();
     sp.covers = 0;
-    SDL_SetAtomicInt(&small_menu, 0); /* (the story's menu says it again below when it draws itself: its pages and their
-                                       * switches drawn as they are, the one-screen picture with them) */
     khdays_camp_set_panels_drawn(0);  /* (the story's menu says it again below when it draws its panels) */
     khdays_camp_set_preview_drawn(0); /* (and the Panels page, its status card showing the panel held's changes) */
     khdays_camp_set_files_drawn(0);   /* (and the Files page) */
@@ -5520,16 +5620,7 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
         switch_off();
         return 0;
     }
-    {
-        /* (the frame as khdays_layout_begin_over will make it) */
-        KhdaysLayoutFrame at;
-        int w = 0, h = 0;
-        SDL_zero(at);
-        SDL_GetCurrentRenderOutputSize(renderer, &w, &h);
-        at.scale = fminf((float)w / KHDAYS_LAYOUT_W, (float)h / KHDAYS_LAYOUT_H);
-        at.oy = ((float)h - KHDAYS_LAYOUT_H * at.scale) / 2;
-        switch_small = story_on(&v) && small_screen(renderer, &at);
-    }
+    switch_small = story_on(&v) && small_window(renderer); /* (after load: the story's pieces for this renderer) */
     switch_step(&v, got, now);
     if (sw.phase != SW_NONE) {
         if (!v.config) {
@@ -5565,6 +5656,7 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
          * "The story's Panels page") */
         khdays_camp_set_page_drawn(0);
         khdays_camp_set_preview_drawn(1);
+        *small = switch_small;
         panels_draw(renderer, &fr, &v, now);
         if (!sw.unshaded) {
             khdays_layout_shade(renderer, v.master);
@@ -5625,8 +5717,8 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
         s.page_top = 0;
         story_drawn(now);
         khdays_camp_set_panels_drawn(story_panel_pages(&v)); /* (Y turns their pages here) */
-        SDL_SetAtomicInt(&small_menu, small_screen(renderer, &fr));
-        if (SDL_GetAtomicInt(&small_menu)) {
+        if (switch_small) {
+            *small = 1;
             story_menu_small(renderer, &fr, &v, now);
         } else {
             story_backdrop(renderer, &fr, now, 1.0f, 1.0f);
