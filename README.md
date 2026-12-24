@@ -974,7 +974,8 @@ ctest --test-dir build -C Release
   decompilation this Android version is built on.
 - [fildicio](https://github.com/fildicio), who makes the Nintendo Switch port
   [`kh358-nx`](https://github.com/fildicio/kh358-nx): the fix for the game stopping when
-  Pete catches Roxas in Agrabah.
+  Pete catches Roxas in Agrabah, the faster wide-screen HUD, HD text that stays HD when the
+  game reuses a text box, and several crash fixes.
 
 ## Relationship to `khdays-decomp`
 
