@@ -590,6 +590,17 @@ static void capture_2d(KhdaysFramePackage *p, const KhdaysGpuInput *in)
         khdays_gfx_describe(in->io, in->palette, in->oam, e, &latch2d[e], p->desc2d[e]);
         khdays_video_subtitles_out(in->io, e, p->desc2d[e]);
     }
+    memcpy(p->palette2d, in->palette, sizeof(p->palette2d));
+    for (size_t i = 0; i < sizeof(areas) / sizeof(areas[0]); ++i) {
+        const size_t at = (size_t)areas[i].first * KHDAYS_FRAME_VRAM_PAGE;
+        track_pages(areas[i].area, mem2d_seen + at, mem2d_version + areas[i].first, areas[i].pages, p->mem2d + at,
+                    p->mem2d_version + areas[i].first);
+    }
+    {
+        const size_t at = (size_t)KHDAYS_2D_VRAM * KHDAYS_FRAME_VRAM_PAGE;
+        track_memory(in->bank[p->desc2d[0][KD_VRAM] & 3], mem2d_seen + at, mem2d_version + KHDAYS_2D_VRAM, 8,
+                     p->mem2d + at, p->mem2d_version + KHDAYS_2D_VRAM);
+    }
     {
         /* a 3D list wider than the DS's view: engine A covers its columns, the HUD goes to the sides. Told
          * every frame, wide or not (0 columns), so that the pieces it remembers are forgotten in between */
@@ -602,19 +613,9 @@ static void capture_2d(KhdaysFramePackage *p, const KhdaysGpuInput *in)
             memory.bank[bank] = in->bank[bank];
         }
         memory.layer3d = in->layer3d;
+        memory.bg_versions = mem2d_version + KHDAYS_2D_ABG; /* just tracked */
         khdays_gfx_describe_wide(p->desc2d[0], &memory,
                                  columns > KHDAYS_SCREEN_W && columns <= KHDAYS_GPU2D_MAX_COLUMNS ? columns & ~1 : 0);
-    }
-    memcpy(p->palette2d, in->palette, sizeof(p->palette2d));
-    for (size_t i = 0; i < sizeof(areas) / sizeof(areas[0]); ++i) {
-        const size_t at = (size_t)areas[i].first * KHDAYS_FRAME_VRAM_PAGE;
-        track_pages(areas[i].area, mem2d_seen + at, mem2d_version + areas[i].first, areas[i].pages, p->mem2d + at,
-                    p->mem2d_version + areas[i].first);
-    }
-    {
-        const size_t at = (size_t)KHDAYS_2D_VRAM * KHDAYS_FRAME_VRAM_PAGE;
-        track_memory(in->bank[p->desc2d[0][KD_VRAM] & 3], mem2d_seen + at, mem2d_version + KHDAYS_2D_VRAM, 8,
-                     p->mem2d + at, p->mem2d_version + KHDAYS_2D_VRAM);
     }
     khdays_tiles2d_map(khdays_vram_pages(), mem2d_version, p->hd2d, p->hd2d_version); /* HD 2D from mods */
     p->wants |= KHDAYS_WANT_2D;

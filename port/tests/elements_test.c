@@ -454,6 +454,80 @@ static void records(void)
             compared, wrong, with_3d, by_place, sprite_over);
 }
 
+/* The wide HUD's pieces (khdays_gfx_describe_wide) kept while the pages a layer reads are the same, against
+ * the same frames looked at dot by dot (cells to leave out given, none set: nothing is kept then). Each frame one
+ * thing may change: a map entry, a tile (of all 1024 an entry can name), a scroll, or the tiles' depth. */
+enum { WIDE_FRAMES = 400 };
+/* one of a few tiles of both halves of the 1024, so that a tile changed is one shown */
+static uint32_t wide_tile(uint32_t r)
+{
+    return 1u + (r & 3u) + (r & 4u ? 600u : 0u);
+}
+
+static void wide_frames(uint32_t (*sides)[48], const uint8_t *left_cells)
+{
+    static uint32_t versions[32];
+    uint32_t seed = 358;
+    scene();
+    put32(io, 0x00010000u | 0x100u | 0x200u | 0x400u | 0x8u); /* BG0 the 3D, BG1 and BG2 on */
+    put16(io + 0x0c, 2u | (1u << 2) | (30u << 8));            /* BG2CNT: the same tiles, map 0xf000 */
+    memset(bg_a + 0xf000u, 0, 0x1000u); /* both maps empty at first (tile 0 clear): pieces small enough to go aside */
+    for (uint32_t tile = 0; tile * 32u < 0xb000u; ++tile) {
+        memset(bg_a + 0x4000u + tile * 32u, (tile & 1u) != 0u ? 0x11 : 0, 32); /* every other tile filled */
+    }
+    for (int n = 0; n < WIDE_FRAMES; ++n) {
+        const uint32_t r = seed = seed * 1664525u + 1013904223u, what = (r >> 8) % 6u, at = r >> 12;
+        KhdaysGfxMemory m;
+        uint32_t changed = ~0u;
+        if (what == 0u) {
+            /* four cells in a row, set or cleared: a piece comes or goes */
+            changed = (r & 0x80u ? 0xf800u : 0xf000u) + (at % 1024u & ~3u) * 2u;
+            for (uint32_t i = 0; i < 4u; ++i) {
+                put16(bg_a + changed + i * 2u, (at >> 10) % 2u == 0u ? 0u : wide_tile(at >> 11) | (at >> 3 & 0xc00u));
+            }
+        } else if (what == 1u) {
+            changed = 0x4000u + wide_tile(at) * 32u;
+            if (changed < 0xf000u) {
+                memset(bg_a + changed, (r & 0x40u) ? 0x10 : 0, 32);
+            }
+        } else if (what == 2u) {
+            put16(io + 0x14, at & 0x1ffu);
+        } else if (what == 3u) {
+            put16(io + 0x1a, at & 0x1ffu);
+        } else if (what == 4u && (r & 0x70u) == 0u) {
+            put16(io + 0x0a, 1u | (1u << 2) | (31u << 8) | ((at & 1u) << 7));
+        }
+        if (changed != ~0u) {
+            ++versions[changed / 0x4000u];
+        }
+        memset(&latch, 0, sizeof(latch));
+        khdays_gfx_describe(io, palette, oam, 0, &latch, desc);
+        memory_of(&m, NULL, left_cells);
+        m.bg_versions = versions;
+        khdays_gfx_describe_wide(desc, &m, 0); /* no piece remembered across the middle: each change shows */
+        khdays_gfx_describe_wide(desc, &m, 340);
+        CHECK(desc[KD_WIDE] == 42u);
+        memcpy(sides[n], desc + KD_SIDES, sizeof(sides[n]));
+    }
+    khdays_gfx_describe_wide(desc, &(KhdaysGfxMemory){0}, 0);
+}
+
+static void wide_kept(void)
+{
+    static uint32_t kept[WIDE_FRAMES][48], looked[WIDE_FRAMES][48];
+    static const uint8_t none[4 * KE_CELLS / 8];
+    int differ = 0, changes = 0;
+    wide_frames(kept, NULL);
+    wide_frames(looked, none);
+    for (int n = 0; n < WIDE_FRAMES; ++n) {
+        differ += memcmp(kept[n], looked[n], sizeof(kept[n])) != 0;
+        changes += n > 0 && memcmp(looked[n], looked[n - 1], sizeof(looked[n])) != 0;
+    }
+    CHECK(differ == 0);
+    printf("wide: %d of %d frames changed the pieces, %d kept wrong\n", changes, WIDE_FRAMES, differ);
+    CHECK(changes > WIDE_FRAMES / 10);
+}
+
 int main(void)
 {
     uint32_t r[KE_WORDS * 2];
@@ -570,6 +644,7 @@ int main(void)
     }
     over3d_matches_composition();
     records();
+    wide_kept();
     for (int i = 0; i < 8; ++i)
         free(images[i]);
     if (failures) {
