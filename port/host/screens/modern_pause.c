@@ -123,7 +123,7 @@ static void settings_key_forget(void);
 void khdays_modern_pause_renderer_gone(void)
 {
     for (int l = 0; l < 6; ++l) {
-        for (int p = 0; p < 15; ++p) {
+        for (int p = 0; p < 6; ++p) {
             SDL_DestroyTexture(pictures[l][p]);
             pictures[l][p] = NULL;
             pictures_missing[l][p] = 0;

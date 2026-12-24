@@ -254,6 +254,16 @@ static void mod_opened(int slot, const char *path)
     mod.stop = 0;
     mod.wake = CreateEventA(NULL, FALSE, FALSE, NULL);
     mod.thread = CreateThread(NULL, 0, decode, NULL, 0, NULL);
+    if (mod.thread == NULL) { /* nothing would draw it: the game's movie plays */
+        CloseHandle(mod.wake);
+        plm_destroy(mod.video);
+        if (mod.audio != NULL)
+            plm_destroy(mod.audio);
+        mod.video = mod.audio = NULL;
+        free(mod.ring);
+        mod.ring = NULL;
+        return;
+    }
     InterlockedExchange(&mod.active, 1);
     fprintf(stderr, "movies: %s drawn instead from %s (%dx%d, %s)\n", mod.id, file, plm_get_width(mod.video),
             plm_get_height(mod.video), mod.audio != NULL ? "with its sound" : "no sound");
