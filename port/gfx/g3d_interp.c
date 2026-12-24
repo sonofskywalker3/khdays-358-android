@@ -300,7 +300,13 @@ static void blend(KhdaysG3dInterp *work, const KhdaysG3dList *older, const Khday
         if (j < 0) {
             continue;
         }
+        if (j >= older->npre) {
+            continue; /* a match made for another older list: it must not read past this one (8 Dec crash) */
+        }
         q = &older->pre[j];
+        if (q->first < 0 || q->first + p->count > older->npre_verts || p->first + p->count > newer->npre_verts) {
+            continue;
+        }
         for (int32_t k = 0; k < p->count; ++k) {
             const KhdaysG3dPreVertex *a = &older->pre_verts[q->first + k];
             KhdaysG3dPreVertex *b = &work->verts[p->first + k];
@@ -349,7 +355,8 @@ int khdays_g3d_interpolate(KhdaysG3dInterp *work, const KhdaysG3dList *older, co
         work->vert_capacity = newer->npre_verts;
     }
     memcpy(work->verts, newer->pre_verts, sizeof(KhdaysG3dPreVertex) * (size_t)newer->npre_verts);
-    if (work->keyed && work->cached && work->cached_npre == newer->npre) { /* the same pair: its match kept */
+    if (work->keyed && work->cached && work->cached_npre == newer->npre && work->cached_older_npre == older->npre &&
+        work->cached_older_verts == older->npre_verts) { /* the same pair: its match kept */
         work->matched = work->cached_matched;
         work->jumped = work->cached_jumped;
         work->jumped_mod = work->cached_jumped_mod;
@@ -421,6 +428,8 @@ int khdays_g3d_interpolate(KhdaysG3dInterp *work, const KhdaysG3dList *older, co
     }
     work->cached = work->keyed;
     work->cached_npre = newer->npre;
+    work->cached_older_npre = older->npre;
+    work->cached_older_verts = older->npre_verts;
     work->cached_matched = work->matched;
     work->cached_jumped = work->jumped;
     work->cached_jumped_mod = work->jumped_mod;

@@ -146,6 +146,25 @@ int main(void)
     khdays_g3d_interp_pair(&work, 2, 3); /* another pair: matched again */
     CHECK(!work.cached);
     khdays_g3d_list_free(&out);
+
+    /* the same pair named, but the older list now another, shorter one (8 Dec crash: the kept match read
+     * past its end): matched again, not placed from the kept match */
+    memset(&out, 0, sizeof(out));
+    begin(&older);
+    begin(&newer);
+    for (int i = 0; i < 3; ++i) {
+        square(&older, -0.5 + 0.5 * i, 0, 0x5000, (uint32_t)i, 0, 0);
+        square(&newer, -0.48 + 0.5 * i, 0, 0x5000, (uint32_t)i, 0, 0);
+    }
+    khdays_g3d_interp_pair(&work, 7, 8);
+    CHECK(khdays_g3d_interpolate(&work, &older.list, &newer.list, 0.5f, &out));
+    CHECK(work.cached && work.matched == 3);
+    begin(&older);
+    square(&older, -0.5, 0, 0x5000, 0, 0, 0);
+    CHECK(khdays_g3d_interpolate(&work, &older.list, &newer.list, 0.5f, &out));
+    CHECK(work.matched == 1);
+    CHECK(near(x_of(&work, &newer, 2, &s), 0.52)); /* its older gone: where it is */
+    khdays_g3d_list_free(&out);
     khdays_g3d_interp_free(&work);
     if (failures == 0) {
         printf("3D interpolation: drawings matched by place, markers, jumps and texture coordinates as the newer\n");

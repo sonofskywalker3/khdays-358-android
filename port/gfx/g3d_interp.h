@@ -32,7 +32,7 @@ typedef struct KhdaysG3dInterp {
     int keyed, cached;
     int32_t *older_of;
     int32_t older_of_capacity;
-    int32_t cached_npre, cached_matched, cached_jumped, cached_jumped_mod;
+    int32_t cached_npre, cached_older_npre, cached_older_verts, cached_matched, cached_jumped, cached_jumped_mod;
     struct { /* the draws they came from (the first few): resource, occurrence, how many */
         uint64_t draw;
         uint32_t occurrence;
