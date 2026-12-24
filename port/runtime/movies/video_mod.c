@@ -253,9 +253,10 @@ static void mod_opened(int slot, const char *path)
     mod.target = 0;
     mod.stop = 0;
     mod.wake = CreateEventA(NULL, FALSE, FALSE, NULL);
-    mod.thread = CreateThread(NULL, 0, decode, NULL, 0, NULL);
+    mod.thread = mod.wake != NULL ? CreateThread(NULL, 0, decode, NULL, 0, NULL) : NULL;
     if (mod.thread == NULL) { /* nothing would draw it: the game's movie plays */
-        CloseHandle(mod.wake);
+        if (mod.wake != NULL)
+            CloseHandle(mod.wake);
         plm_destroy(mod.video);
         if (mod.audio != NULL)
             plm_destroy(mod.audio);
