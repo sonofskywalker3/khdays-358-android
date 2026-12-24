@@ -2532,6 +2532,8 @@ static int paint_button(const Canvas *c, const GlyphOp *op, uint16_t cell, doubl
     const uint32_t ink = shadow ? glyph_colour(c, op, cell) : 0;
     double fx, fy, texel;
     khdays_button_fit(painted_width(op), op->h, iw, ih, &fx, &fy, &texel);
+    if (!(texel > 0))
+        return 1; /* a button of no size: nothing to draw, and nothing to divide by */
     const double ox = x + fx, oy = y + fy;
     /* a few samples a pixel where the icon is shrunk, so its edges stay smooth */
     const int n = texel * scale < 1 ? (int)ceil(1 / (texel * scale)) < 4 ? (int)ceil(1 / (texel * scale)) : 4 : 1;
