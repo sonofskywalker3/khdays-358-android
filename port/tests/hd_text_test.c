@@ -1944,6 +1944,17 @@ int main(int argc, char **argv)
     emit();
     CHECK(canvases[1].bg == 1 && submitted_hd_pixel(17 * 8 + 99, 8 * 8 + 109, tint ^ 0xf000u));
     CHECK(image_requests == portrait_images);
+    /* One DS canvas object drawn into one buffer, used for another buffer, then
+       pointed back (the field dialog box): the first buffer's glyphs come back with it. */
+    setup(8);
+    draw(0);
+    cc->char_base = 2048;
+    CHECK(canvas_of(cc, "test") != NULL && canvas_count == 2);
+    cc->char_base = 1024;
+    c = canvas_of(cc, "test");
+    CHECK(c && c->buffer == 1024 && c->op_count == 1 && !c->copied && !c->orphaned);
+    upload(0, c->bytes);
+    CHECK(c->display_count == 1);
     /* The portrait name is drawn into scratch RAM, copied into an NCGR,
        and later uploaded from that NCGR rather than the original canvas. */
     setup(8);

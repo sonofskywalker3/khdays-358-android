@@ -114,6 +114,7 @@ typedef struct Canvas {
     int in_vram;          /* VRAM holds what its transfers put there */
     KhdaysRef copy_owner; /* Allocation containing a copied resource's character data. */
     int copied;           /* A full RAM copy retains commands without a DS canvas object. */
+    int orphaned; /* copied because its DS canvas object went to another buffer: it may come back */
     int detached;         /* original DS canvas buffer is gone; VRAM snapshot still valid */
     int hd_reported;      /* trace the first successful HD overlay */
     int hd_last_state;    /* diagnostic: -1 unknown, 0 fallback, 1 HD */
@@ -602,6 +603,29 @@ static Canvas *new_canvas(KhdaysRef ref, KhdaysRef buffer, int width, int height
     return c;
 }
 
+/* The game reuses one DS canvas object for several buffers (the field dialog box's object draws a
+ * 64x2 line, a 30x4 box and an 8x24 list in turn). A canvas whose object went to another buffer
+ * keeps its glyphs, found again by its buffer, while that buffer lives (khdays_ui_text_freed):
+ * else the object's return to it made a new canvas from the drawn pixels, without glyphs (DS text). */
+static int orphan(Canvas *c)
+{
+    static int said;
+    if (c->detached || c->copied || !c->op_count || c->ops_disabled)
+        return 0;
+    for (int i = 0; i < canvas_count; ++i)
+        if (&canvases[i] != c && !canvases[i].detached && canvases[i].buffer == c->buffer)
+            return 0;
+    if (said < 20) {
+        ++said;
+        say("canvas %08x keeps %d glyphs in its buffer %08x (%dx%d) while its object draws elsewhere", c->cc,
+            c->op_count, c->buffer, c->area_w, c->area_h);
+    }
+    c->cc = 0;
+    c->copied = c->orphaned = 1;
+    c->copy_owner = c->buffer;
+    return 1;
+}
+
 /* The canvas for the game's structure at `cc_host`: made the first time, and
  * made again when its buffer or its size changed. */
 static Canvas *canvas_of(const void *cc_host, const char *made_by)
@@ -617,7 +641,8 @@ static Canvas *canvas_of(const void *cc_host, const char *made_by)
     Canvas *c = find(ref);
     if (c != NULL && (c->buffer != cc->char_base || c->area_w != cc->area_width || c->area_h != cc->area_height ||
                       c->bpp != bpp || c->param != (int)cc->param)) {
-        detach_or_forget(c);
+        if (c->buffer == cc->char_base || !orphan(c))
+            detach_or_forget(c);
         c = NULL;
     }
     if (c == NULL) {
@@ -626,8 +651,18 @@ static Canvas *canvas_of(const void *cc_host, const char *made_by)
             if (copy->copied && !copy->detached && copy->buffer == cc->char_base && copy->area_w == cc->area_width &&
                 copy->area_h == cc->area_height && copy->bpp == bpp && copy->param == (int)cc->param) {
                 copy->cc = ref;
-                copy->copied = 0;
+                copy->copied = copy->orphaned = 0;
                 return copy;
+            }
+        }
+        /* an orphan whose memory this canvas now uses is stale */
+        for (int i = 0; i < canvas_count; ++i) {
+            Canvas *o = &canvases[i];
+            if (o->orphaned && !o->detached && o->buffer < end && cc->char_base < (uint64_t)o->buffer + o->bytes) {
+                const int kept = o->pending || o->in_vram;
+                detach_or_forget(o);
+                if (!kept)
+                    --i; /* forget() moved the final entry into this slot */
             }
         }
         c = new_canvas(ref, cc->char_base, cc->area_width, cc->area_height, bpp, (int)cc->param, made_by);
@@ -1656,7 +1691,7 @@ void khdays_ui_text_memory_copy(const void *src_host, void *dst_host, unsigned i
         Canvas *c = &canvases[i];
         if (c->detached)
             continue;
-        if (!c->copied && ((const DsCanvas *)KHDAYS_W(c->cc))->char_base != c->buffer)
+        if (!c->copied && ((const DsCanvas *)KHDAYS_W(c->cc))->char_base != c->buffer && !orphan(c))
             continue;
         if ((uintptr_t)KHDAYS_W(c->buffer) == src && c->bytes == size)
             from = i;
@@ -2182,7 +2217,7 @@ static void chars_loaded(int engine, int bg, const void *src_host, uint32_t offs
     for (int i = 0; i < canvas_count; ++i) {
         Canvas *c = &canvases[i];
         if (mine == NULL && !c->detached && src >= c->buffer && src < c->buffer + c->bytes &&
-            (c->copied || ((const DsCanvas *)KHDAYS_W(c->cc))->char_base == c->buffer)) {
+            (c->copied || ((const DsCanvas *)KHDAYS_W(c->cc))->char_base == c->buffer || orphan(c))) {
             mine = c; /* (a canvas that was let go, whose memory is used again, no longer names it) */
         }
     }
@@ -3459,7 +3494,8 @@ static void emit(void)
         KhdaysBgLayer l;
         int ox, oy, lw, lh, x, y;
         if (!c->in_vram && !c->pending) {
-            if (c->detached || (!c->copied && ((const DsCanvas *)KHDAYS_W(c->cc))->char_base != c->buffer)) {
+            if (c->detached ||
+                (!c->copied && ((const DsCanvas *)KHDAYS_W(c->cc))->char_base != c->buffer && !orphan(c))) {
                 forget(c); /* let go, and no longer in VRAM */
                 --i;
             }
