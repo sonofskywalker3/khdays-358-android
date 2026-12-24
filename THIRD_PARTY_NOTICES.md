@@ -15,6 +15,28 @@ Files copied or adapted from `khdays-decomp` should retain a clear source note c
 - the pinned source commit;
 - substantial port-specific modifications.
 
+## kh358-nx
+
+Project: kh358-nx, the Nintendo Switch port of `khdays-port`, by fildicio
+
+Upstream repository: <https://github.com/fildicio/kh358-nx>
+
+License: **MIT**, the same terms as this repository's [`LICENSE`](LICENSE).
+Copyright (c) 2026 Yokimitsuro and contributors;
+Copyright (c) 2026 fildicio (the Nintendo Switch port and the new 2D engine, raster2d).
+
+Usage: these changes are fildicio's, taken into this repository's own files, some
+adapted. The commits here keep him as their author.
+
+| What | kh358-nx commit | Files here |
+| --- | --- | --- |
+| The game no longer stops when Pete catches Roxas in Agrabah | 27398cc1 | `port/runtime/core/overlays.c`, `port/tools/prepare.py` |
+| The wide HUD's pieces found tile by tile, and kept while nothing in them changes | c1398e06, 922ffe47 | `port/gfx/compose_cpu.c`, `port/gfx/describe.h`, `port/runtime/display/display.c` |
+| The in-between pictures check the older list a match was kept from | f1678473 | `port/gfx/g3d_interp.c`, `port/gfx/g3d_interp.h` |
+| The game's own movie when a decoder thread cannot start; no write past the pause pictures | 28a99016 | `port/runtime/movies/video_mod.c`, `port/host/screens/modern_pause.c` |
+| HD text stays when the game reuses a text box | 397fef20 | `port/ui/text.c` |
+| A button icon of no size draws nothing | 737bc088 | `port/ui/text.c` |
+
 ## SDL3
 
 Project: Simple DirectMedia Layer

@@ -38,7 +38,15 @@ def copySupportedRoms = tasks.register('copySupportedRoms', Sync) {
     from supportedRomsJson
     into supportedRomsAssets
 }
-tasks.named('preBuild') { dependsOn copySupportedRoms }
+
+// the licence and the notices of the code this app is built from, packaged as assets/licenses/
+def licenseAssets = layout.buildDirectory.dir('generated/license-assets')
+def copyLicenses = tasks.register('copyLicenses', Sync) {
+    from(file("${rootDir}/../LICENSE")) { into 'licenses' }
+    from(file("${rootDir}/../THIRD_PARTY_NOTICES.md")) { into 'licenses' }
+    into licenseAssets
+}
+tasks.named('preBuild') { dependsOn copySupportedRoms, copyLicenses }
 
 // The setup's tests: the real ROMs and the PC tools' extractions they are compared with are named by
 // -PkhdaysRomEu=, -PkhdaysRomUs=, -PkhdaysReferenceEu=, -PkhdaysReferenceUs= (or the environment's
@@ -124,6 +132,7 @@ android {
     }
 
     sourceSets.main.assets.srcDir(supportedRomsAssets)
+    sourceSets.main.assets.srcDir(licenseAssets)
 
     testOptions {
         unitTests.all { test ->
